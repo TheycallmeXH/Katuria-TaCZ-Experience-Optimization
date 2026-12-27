@@ -34,3 +34,9 @@ First public release unifying five TaCZ 1.20.1 Forge experience enhancement modu
 - **Lossless Legacy Config Migration**: Automatically copies existing `taczlabs-client.toml`, `z_tweaks-client.toml`, `gd656peek-client.toml`, `gd656peek-server.toml`, and `fpscurve-client.toml` into `config/katuria_tacz_opt/` without modifying originals.
 - **Dedicated Server Safety**: Strictly isolates all client configs, GUI screens, animations, and recoil hooks under `Dist.CLIENT`.
 - **Automated Verification**: Verified with 127 passing JUnit 5 unit tests.
+
+### Licensing & Non-Commercial Asset Notice
+- **Dual-Scope Licensing (`GPL-3.0 (Code) / CC BY-NC-SA 4.0 (Assets)`)**:
+  - **Source Code (`LICENSE`)**: Licensed under **GNU GPL-3.0** in compliance with upstream GPL-3.0 modules (`TaCZ: Labs`, `TaCZ: Z-Tweaks`). Any redistribution must retain copyright notices, author attributions, and source availability.
+  - **Original Art, Icon & Branding Assets (`LICENSE-ASSETS`)**: `src/main/resources/icon.png` and original Katuria / KTEO branding & visual media are licensed under **CC BY-NC-SA 4.0** (non-commercial; no commercial use, paid modpack bundling, or commercial resale without written permission).
+  - **GPL-3.0 §7 Compliance**: Non-commercial asset terms apply strictly to original non-code assets and do not add restrictions to rights granted under GNU GPL-3.0 for the GPL-covered source code.

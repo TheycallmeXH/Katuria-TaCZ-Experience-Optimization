@@ -169,6 +169,13 @@ tasks.named('processResources', ProcessResources).configure {
 }
 
 tasks.named('jar', Jar).configure {
+    from(project.file('LICENSE')) {
+        into 'META-INF'
+    }
+    from(project.file('LICENSE-ASSETS')) {
+        into 'META-INF'
+    }
+
     manifest {
         attributes([
                 "Specification-Title"     : mod_id,

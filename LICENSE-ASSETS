@@ -1,0 +1,53 @@
+Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)
+Asset & Branding License Notice — Katuria's TacZ Experience Optimization (KTEO)
+================================================================================
+
+Copyright (c) 2026 Katuria. All rights reserved under CC BY-NC-SA 4.0 for the
+covered non-code assets listed below.
+
+1. Scope of Covered Assets
+--------------------------
+This license applies exclusively to the original non-code artistic, graphic,
+and branding assets created for Katuria's TacZ Experience Optimization (KTEO),
+including but not limited to:
+
+  - The mod icon / logo: `src/main/resources/icon.png`
+  - Original Katuria / KTEO branding elements, emblems, banners, promotional
+    artwork, screenshots, and other original non-code visual media distributed
+    with this repository or its release artifacts.
+
+2. License Grant (CC BY-NC-SA 4.0)
+----------------------------------
+The covered assets above are licensed under the Creative Commons
+Attribution-NonCommercial-ShareAlike 4.0 International Public License
+("CC BY-NC-SA 4.0").
+
+  - Human-readable summary:
+    https://creativecommons.org/licenses/by-nc-sa/4.0/
+  - Full legal code:
+    https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+
+Under the terms of CC BY-NC-SA 4.0:
+  - Attribution (BY): You must give appropriate credit to Katuria, provide a
+    link to the license, and indicate if changes were made.
+  - NonCommercial (NC): You may NOT use the covered assets for commercial
+    purposes — including, without limitation, commercial resale, paid modpack
+    bundling, paywalled redistribution, or monetized commercial derivative
+    packages — without prior explicit written permission from the author.
+  - ShareAlike (SA): If you remix, transform, or build upon the covered assets,
+    you must distribute your contributions under the same CC BY-NC-SA 4.0
+    license.
+
+3. Strict Separation & GNU GPL-3.0 Compliance (GPL-3.0 Section 7)
+-----------------------------------------------------------------
+The Java source code and software components of this project are licensed under
+the GNU General Public License v3.0 (see the `LICENSE` file in the repository
+root).
+
+Nothing in this `LICENSE-ASSETS` document modifies, restricts, or imposes any
+further restriction (within the meaning of Section 7 of GNU GPL-3.0) on any
+rights granted under the GNU General Public License v3.0 with respect to the
+GPL-covered source code. Any party exercising rights under GNU GPL-3.0 on the
+source code outside the non-commercial scope of CC BY-NC-SA 4.0 must simply
+remove or replace the covered original non-code icon, art, and branding assets
+listed in Section 1.

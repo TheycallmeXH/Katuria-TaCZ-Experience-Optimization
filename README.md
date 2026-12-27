@@ -13,7 +13,7 @@
   <a href="https://files.minecraftforge.net/"><img src="https://img.shields.io/badge/Minecraft-1.20.1%20Forge-4caf50.svg" alt="Minecraft 1.20.1 Forge" /></a>
   <a href="https://www.curseforge.com/minecraft/mc-mods/timeless-and-classics-zero"><img src="https://img.shields.io/badge/TaCZ-1.1.4%2B%20%2F%201.2.0-f57c00.svg" alt="TaCZ 1.1.4+ / 1.2.0" /></a>
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Release-v1.0.0-00acc1.svg" alt="Release v1.0.0" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-1976d2.svg" alt="License GPL-3.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0%20(Code)%20%7C%20CC%20BY--NC--SA%204.0%20(Assets)-1976d2.svg" alt="License: GPL-3.0 (Code) | CC BY-NC-SA 4.0 (Assets)" /></a>
 </p>
 
 ---
@@ -25,7 +25,8 @@
 - [指令一览 / Commands](#指令一览--commands)
 - [安装说明 / Installation](#安装说明--installation)
 - [源码构建与测试 / Building & Testing](#源码构建与测试--building--testing)
-- [原作者致谢与开源协议 / Credits & License](#原作者致谢与开源协议--credits--license)
+- [原作者致谢 / Credits](#原作者致谢--credits)
+- [开源协议与防商业倒卖声明 / License & Non-Commercial Notice](#开源协议与防商业倒卖声明--license--non-commercial-notice)
 
 ---
 
@@ -172,9 +173,9 @@
 
 ---
 
-## 原作者致谢与开源协议 / Credits & License
+## 原作者致谢 / Credits
 
-本项目（`mod_id = katuria_tacz_opt`）遵循 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 协议开源。我们向所有上游模组的原作者与维护者致以诚挚敬意：
+我们向所有上游模组的原作者与维护者致以诚挚敬意：
 
 | 上游项目 / Upstream Project | 原作者 / Original Author | 原协议 / License | 参考仓库与说明 / Repository & Notes |
 | :--- | :--- | :---: | :--- |
@@ -184,4 +185,26 @@
 | **Tacz-Animation-Additions** | **Locknar** | — | 八向战术腿部、跑步急停与开门交互手部动画创意来源；针对 TaCZ 1.2.0 与 `tacz_first_to_third` 进行了零冲突彻底重写与优化 |
 | **TaCZ FPS Recoil Curves (`fpscurve` 1.1.0)** | TaCZ FPS Recoil Curves 贡献者 | MIT | 客户端后坐力曲线核心机制来源；整合重构为高刷亚帧级求值器、5 套曲线预设与独立版自动退让架构 |
 
-> 本项目整合了 GPL-3.0 与 MIT 许可的上游开源代码，依据 GPL-3.0 条款，整体衍生作品继续以 **GPL-3.0** 协议完整开源并保留全部原作者署名与版权声明。
+---
+
+## 开源协议与防商业倒卖声明 / License & Non-Commercial Notice
+
+本项目（`mod_id = katuria_tacz_opt`）采用**双作用域许可模型（Dual-Scope Licensing）**，将开源代码与原创美术/品牌素材严格分离授权：
+
+### 中文声明
+
+- **代码部分 — [GNU General Public License v3.0 (GPL-3.0)](LICENSE)**：
+  因整合了上游 GNU GPL-3.0 模组（`TaCZ: Labs`、`TaCZ: Z-Tweaks`）及 MIT 许可模块，本项目全部源代码整体遵循 **GNU GPL-3.0** 协议开源。任何形式的再分发（包括整合包、二次打包或修改分发）均**必须**完整保留版权声明、全部原作者署名、GPL-3.0 协议文本及对应版本的完整源码获取方式；任何闭源倒卖、隐匿修改代码或剥离署名的行为均直接构成对 GNU GPL-3.0 的违约与侵权。
+- **原创美术/图标与品牌素材 — [CC BY-NC-SA 4.0](LICENSE-ASSETS)**：
+  本模组的原创图标（`src/main/resources/icon.png`）、Katuria / KTEO 名称品牌标识与宣传视觉素材均采用 **Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)** 非商用协议授权。**未经作者书面许可，严禁将上述原创图标、品牌标识与宣传视觉素材用于任何商业用途、付费整合包捆绑售卖、收费下载站倒卖或商业二次分发。**
+- **合规与作用域分离声明（遵守 GPL-3.0 §7）**：
+  上述 CC BY-NC-SA 4.0 非商用条款**仅适用于** `LICENSE-ASSETS` 中明确列举的原创非代码美术/图标/品牌素材，**不构成**对 GNU GPL-3.0 覆盖代码所授予任何权利的额外限制（严格遵守 GNU GPL-3.0 第 7 条）。若任何第三方在 CC BY-NC-SA 4.0 非商用范围之外依据 GNU GPL-3.0 行使代码相关权利，请移除或替换上述受 CC BY-NC-SA 4.0 保护的非代码图标、美术与品牌素材。
+
+### English Notice
+
+- **Source Code — [GNU General Public License v3.0 (GPL-3.0)](LICENSE)**:
+  Because this project integrates upstream GPL-3.0 mods (`TaCZ: Labs` and `TaCZ: Z-Tweaks`) alongside MIT-licensed components, the entire source code is licensed under **GNU GPL-3.0**. Any redistribution (including modpacks or modified builds) **must** preserve all copyright notices, upstream author attributions, the GPL-3.0 license text, and corresponding source code availability. Closed-source resale, withholding modified source, or stripping attributions directly violates GNU GPL-3.0.
+- **Original Art, Icon & Branding Assets — [CC BY-NC-SA 4.0](LICENSE-ASSETS)**:
+  The original mod icon (`src/main/resources/icon.png`), Katuria / KTEO branding, and original promotional visual media are licensed under **Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)**. **Commercial use, paid modpack bundling, paywalled resale, or commercial redistribution of these original assets is strictly prohibited without prior written permission from the author.**
+- **GPL-3.0 §7 Compliance & Scope Separation**:
+  The CC BY-NC-SA 4.0 non-commercial terms apply **exclusively** to the original non-code art, icon, and branding assets defined in [`LICENSE-ASSETS`](LICENSE-ASSETS) and do **not** impose any additional restrictions on rights granted under GNU GPL-3.0 for the GPL-covered source code (in full compliance with GNU GPL-3.0 Section 7). Parties exercising GPL-3.0 rights on the source code outside the non-commercial scope of CC BY-NC-SA 4.0 must remove or replace the covered non-code branding and icon assets.
