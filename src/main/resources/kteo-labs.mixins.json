@@ -1,0 +1,21 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.txttext.taczlabs.mixin",
+  "plugin": "com.txttext.taczlabs.mixin.TaCZLabsMixinPlugin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "katuria_tacz_opt.refmap.json",
+  "mixins": [],
+  "client": [
+    "crosshair.RenderCrosshairEventMixin",
+    "crosshair.KillAmountOverlayMixin",
+    "crosshair.GunItemRendererWrapperMixin",
+    "crosshair.FirstPersonRenderGunEventAccessor",
+    "compat.gd656.Gd656HudElementManagerMixin",
+    "compat.gd656.Gd656SoundTriggerManagerMixin"
+  ],
+  "server": [],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

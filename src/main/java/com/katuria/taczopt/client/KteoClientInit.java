@@ -1,0 +1,92 @@
+package com.katuria.taczopt.client;
+
+import com.katuria.taczopt.KaturiaTaczOptMod;
+import com.katuria.taczopt.animation.brake.RunBrakeConfig;
+import com.katuria.taczopt.animation.door.DoorAnimationConfig;
+import com.katuria.taczopt.animation.door.DoorInteractionClientRuntime;
+import com.katuria.taczopt.animation.legs.LegMovementConfig;
+import com.katuria.taczopt.recoil.RecoilCurveConfig;
+import com.katuria.taczopt.recoil.RecoilCurveRuntime;
+import com.txttext.taczlabs.config.ClientConfig;
+import com.ztweaks.client.ZtConfigScreen;
+import com.ztweaks.config.ZtConfig;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.client.ConfigScreenHandler;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.ModList;
+import net.minecraftforge.fml.ModLoadingContext;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.config.ModConfig;
+import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
+import org.mods.gd656peek.Config;
+import org.mods.gd656peek.client.PlayerAnimatorBridge;
+import org.mods.gd656peek.client.config.ClothConfigBridge;
+
+/**
+ * Strictly client-only initialization so dedicated servers never touch Screen or client GUI classes.
+ */
+public final class KteoClientInit {
+    private KteoClientInit() {
+    }
+
+    @SuppressWarnings("removal")
+    public static void initClient() {
+        ModLoadingContext.get().registerConfig(
+                ModConfig.Type.CLIENT,
+                ClientConfig.init(),
+                KaturiaTaczOptMod.MOD_ID + "/hud_indicator.toml"
+        );
+        ModLoadingContext.get().registerConfig(
+                ModConfig.Type.CLIENT,
+                ZtConfig.SPEC,
+                KaturiaTaczOptMod.MOD_ID + "/refit_ui.toml"
+        );
+        ModLoadingContext.get().registerConfig(
+                ModConfig.Type.CLIENT,
+                Config.SPEC,
+                KaturiaTaczOptMod.MOD_ID + "/peek_client.toml"
+        );
+        ModLoadingContext.get().registerConfig(
+                ModConfig.Type.CLIENT,
+                LegMovementConfig.SPEC,
+                KaturiaTaczOptMod.MOD_ID + "/leg_movement.toml"
+        );
+        ModLoadingContext.get().registerConfig(
+                ModConfig.Type.CLIENT,
+                RunBrakeConfig.SPEC,
+                KaturiaTaczOptMod.MOD_ID + "/run_brake.toml"
+        );
+        ModLoadingContext.get().registerConfig(
+                ModConfig.Type.CLIENT,
+                DoorAnimationConfig.CLIENT_SPEC,
+                KaturiaTaczOptMod.MOD_ID + "/door_anim_client.toml"
+        );
+        ModLoadingContext.get().registerConfig(
+                ModConfig.Type.CLIENT,
+                RecoilCurveConfig.SPEC,
+                KaturiaTaczOptMod.MOD_ID + "/recoil_curves.toml"
+        );
+        DoorInteractionClientRuntime.registerClientEvents();
+        RecoilCurveRuntime.registerClientEvents();
+        ModLoadingContext.get().registerExtensionPoint(
+                ConfigScreenHandler.ConfigScreenFactory.class,
+                () -> new ConfigScreenHandler.ConfigScreenFactory((mc, parent) -> {
+                    if (ModList.get().isLoaded("cloth_config")) {
+                        return ClothConfigBridge.createScreen(parent);
+                    }
+                    return new ZtConfigScreen(parent);
+                })
+        );
+    }
+
+    @Mod.EventBusSubscriber(modid = KaturiaTaczOptMod.MOD_ID, bus = Mod.EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
+    public static final class ClientModEvents {
+        private ClientModEvents() {
+        }
+
+        @SubscribeEvent
+        static void onClientSetup(FMLClientSetupEvent event) {
+            event.enqueueWork(PlayerAnimatorBridge::initializeIfPresent);
+        }
+    }
+}

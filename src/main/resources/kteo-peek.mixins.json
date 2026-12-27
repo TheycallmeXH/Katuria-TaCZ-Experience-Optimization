@@ -1,0 +1,26 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "org.mods.gd656peek.mixin",
+  "plugin": "org.mods.gd656peek.mixin.Gd656peekMixinPlugin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "katuria_tacz_opt.refmap.json",
+  "mixins": [
+    "tacz.EntityUtilMixin",
+    "tacz.EntityKineticBulletMixin",
+    "taczadditions.GunTuckMathMixin"
+  ],
+  "client": [
+    "client.CameraMixin",
+    "tacz.CameraSetupEventMixin",
+    "taczadditions.LaserDotHandlerMixin",
+    "taczadvanced.TaczAdvancedEventsMixin",
+    "firstbody.FirstBodyClientMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}

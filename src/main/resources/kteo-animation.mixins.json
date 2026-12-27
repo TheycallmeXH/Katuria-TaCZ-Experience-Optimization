@@ -1,0 +1,18 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.katuria.taczopt.mixin.animation",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "katuria_tacz_opt.refmap.json",
+  "mixins": [],
+  "client": [
+    "LegMovementPlayerModelMixin",
+    "DoorInteractLeftHandRenderMixin",
+    "DoorInteractGunPoseMixin",
+    "DoorInteractThirdPersonArmMixin"
+  ],
+  "server": [],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

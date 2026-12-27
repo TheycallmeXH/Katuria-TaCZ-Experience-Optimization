@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.ztweaks.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "katuria_tacz_opt.refmap.json",
+  "mixins": [],
+  "client": [
+    "FirstPersonRenderGunEventMixin",
+    "GunItemRendererWrapperMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
