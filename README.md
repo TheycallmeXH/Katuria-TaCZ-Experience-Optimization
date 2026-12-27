@@ -53,6 +53,7 @@
 ### 3. 战术侧身探头与掩体交互 · Tactical Peek & Cover
 > 源自 / Based on **GD656Peek (Enhanced)**
 
+- **探头发射起点**：启用 `keepFeetStationary` 时，服务端对弓、弩、三叉戟和使用标准投射物的远程武器按探头量横移发射点，保留原始发射高度、方向与散布。眼位与弹丸高度分别检查遮挡。自定义偏轴枪口、非实体射线不强制平移；TaCZ 子弹保留专用处理。
 - **帧率无关 C2 平滑探头动力学 / Frame-Rate-Independent C2 Leaning**：无缝 Q/E 切换、暗区突围风格贴墙防穿模距离限制与安全位移恢复。
 - **掩体机制与精准受击箱 / Cover Mechanics & 3-Part Hitboxes**：智能掩体自动探头、卧倒/游泳权限分离、掩体架枪后坐力稳定、TaCZ 三段式精准探头碰撞箱与服务端状态同步。
 - **多模组联动 / Multi-Mod Integration**：深度支持 `Shoulder Surfing Reloaded`（自动切肩、外移补偿、一/三人称瞄点对齐）、`ParCool 4.x/3.x`、`PlayerAnimator`、`FirstBody`、`TaCZ Additions` 与 `TaCZ Advanced`。
@@ -60,6 +61,8 @@
 ### 4. 优化版 FPS 后坐力曲线 · Optimized FPS Recoil Curves
 > 整合优化自 / Integrated & Optimized from **TaCZ FPS Recoil Curves (`fpscurve` 1.1.0)**
 
+- **枪械重量**：按 TaCZ 主手枪的含配件总重计算，以 3.5 为基准，未定义基础重量时按基准处理。`peek_server.toml` 的 `peekWeightStrength` 控制探出和换向耗时，不影响松键回正；`recoil_curves.toml` 的 `[arm_fatigue]` 下 `weightStrength` 控制开镜连射消耗。两项独立设置，范围 0～2，0 关闭、1 默认。旧服未同步枪重规则时探头保持原速。
+- **手臂耐力与开镜抖动**：`后坐力曲线 → 手臂耐力与开镜抖动`（`recoil_curves.toml` 的 `[arm_fatigue]`）。基准重量站姿开镜连续射击 3 秒达到上限，蹲姿消耗速度与镜头强度各为 75%。停火 0.4 秒后开始恢复，从力竭到回满需 4 秒。仅影响镜头；可独立关闭。安装 HandyCam 时跟随其总开关、视角开关、总强度与缩放补偿。
 - **高刷新率亚帧级纳秒求值器 / High-Refresh-Rate Sub-Frame Evaluator**：使用纳秒级时钟替代 TaCZ 原生整数毫秒采样，消除 `120Hz–360Hz+` 高刷屏下的 `1ms` 阶梯抖动；在帧卡顿（Lag Spike）时完整结算末端节点增量，杜绝回正残差与 `NaN/Inf` 异常。
 - **多维度曲线塑形 / Multi-Dimensional Spline Shaping**：完整保留并强化按 **8 大枪械类别**（`RIFLE`、`SMG`、`MG`、`PISTOL`、`SHOTGUN`、`DMR` 含 `sr25`/`sr25pc`/`svd`、`SNIPER`、`RPG`）、**3 种射击模式**（`SEMI`、`BURST`、`AUTO`）与 **连射节奏** 调整俯仰/偏航样条曲线的能力。
 - **5 套曲线预设与精细滑块 / 5 Presets & Fine Controls**：内置 `CLASSIC_FPS`（100% 忠实还原 `fpscurve 1.1.0` 手感）、`TACTICAL_CRISP`、`COMPETITIVE_TIGHT`、`MILSIM_HEAVY`、`CUSTOM`，提供平滑步进开镜/腰射倍率、起跳锐度、回正顺滑度与连射重置系数调节。
@@ -68,6 +71,7 @@
 ### 5. 战术动作与交互（重写优化版）· Rewritten Tactical Animations
 > 灵感源自 / Inspired by **Locknar's Tacz-Animation-Additions**，针对 TaCZ 1.2.0 与现代动作生态彻底重写
 
+- **陆地趴姿**：持枪爬行使用贴地交替腿部动作，跟随躯干髋部，静止时收稳。TaCZ 趴下可用且与 ParCool 3 或 TaczAdvanced 同键时，持枪优先使用 TaCZ；分开绑定可保留单独控制。游泳与跑酷特技不套用爬行动作。
 - **八向战术腿部移动 / 8-Way Tactical Legs**：支持前/后/左右侧移/四斜向循环步态与持枪戒备站姿；帧率无关指数阻尼 + 连续 45° 扇区平滑混合（急停与 A/D 变向零跳帧、零每帧堆分配），对齐 `tacz_first_to_third` 的 `yBodyRot`，并兼容 `FirstBody`、下蹲与疾跑步幅缩放。
 - **战术跑步急停与刚体前倾 / Tactical Running Brake**：疾跑急停触发无缝下肢刹车步态（与八向步态共用管线，无双层打架），并在 `RenderPlayerEvent` 中以整机刚体变换施加细腻第三人称惯性前倾（绝不直接扭曲 `model.body`），确保与 `tacz_first_to_third` 联动时枪械与手臂严丝合缝、绝不飞枪。
 - **TaCZ 专属一/三人称开门手部动作 / TaCZ-Only 1P & 3P Door Reach**：
@@ -123,6 +127,8 @@
 
 其余新增独立配置：`leg_movement.toml`、`run_brake.toml`、`door_anim_client.toml`、`door_anim_server.toml`。
 
+在「战术动作与交互 → 战术跑步急停动作」中，可分别开启原版疾跑急停和 ParCool 疾跑急停（`run_brake.toml` 的 `enableVanillaSprint`、`enableParCoolFastRun`，默认均开启）。要让空手或手持其他物品也能急停，关闭该组的「仅手持 TaCZ 枪械时触发急停」即可。急停不依赖八向腿部开关，也不改变开门动作的持枪限制。
+
 ---
 
 ## 指令一览 / Commands
@@ -168,7 +174,7 @@
 .\gradlew.bat clean test build
 ```
 
-- 单元测试：内置 JUnit 5 测试套件（覆盖探头动力学与碰撞箱、准星与追踪、景深模糊淡入淡出、八向腿部与急停运动学、开门抑制规则、后坐力样条与高刷亚帧求值、配置迁移与双语键一致性等 **127** 项测试）。
+- 单元测试：内置 JUnit 5 测试套件，覆盖探头动力学与碰撞箱、准星与追踪、景深模糊淡入淡出、蹲行八向、原版与 ParCool 急停、开门抑制规则、后坐力样条与高刷亚帧求值、配置迁移与双语键一致性等。
 - 构建产物：`build/libs/katuria_tacz_opt-1.20.1-<version>.jar`。
 
 ---

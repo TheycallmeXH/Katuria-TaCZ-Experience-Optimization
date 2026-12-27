@@ -1,5 +1,7 @@
 package org.mods.gd656peek.server;
 
+import com.katuria.taczopt.GunWeight;
+import com.tacz.guns.entity.EntityKineticBullet;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.UUID;
@@ -7,6 +9,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
+import net.minecraft.world.entity.projectile.Projectile;
+import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.event.TickEvent.Phase;
 import net.minecraftforge.event.TickEvent.ServerTickEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent;
@@ -15,6 +21,7 @@ import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod.EventBusSubscriber;
 import net.minecraftforge.fml.common.Mod.EventBusSubscriber.Bus;
 import org.mods.gd656peek.PeekDynamics;
+import org.mods.gd656peek.PeekMath;
 import org.mods.gd656peek.PeekRestrictions;
 import org.mods.gd656peek.ServerConfig;
 import org.mods.gd656peek.network.PeekNetworking;
@@ -31,10 +38,57 @@ public final class PeekServerRuntime {
     private PeekServerRuntime() {
     }
 
+    public interface LaunchState {
+        boolean kteo$hasSampledLean();
+    }
+
+    // Fallback for crossbows and modded weapons that set velocity directly.
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void onProjectileSpawn(EntityJoinLevelEvent event) {
+        if (event.getLevel().isClientSide || event.loadedFromDisk()
+                || !(event.getEntity() instanceof Projectile shot)
+                || (shot instanceof LaunchState state && state.kteo$hasSampledLean())) {
+            return;
+        }
+        if (shot.getOwner() instanceof ServerPlayer player) {
+            offsetLaunch(shot, player);
+        }
+    }
+
+    public static void offsetLaunch(Projectile shot, ServerPlayer player) {
+        if (!ServerConfig.keepFeetStationary || shot instanceof EntityKineticBullet
+                || shot.tickCount != 0 || shot.isAddedToWorld() || shot.getDeltaMovement().lengthSqr() < 1.0E-6
+                || player.level() != shot.level() || !player.isAlive() || player.isSpectator()) return;
+        float offset = getCurrentOffset(player);
+        if (!Float.isFinite(offset) || Math.abs(offset) <= 0.005F) {
+            return;
+        }
+        Vec3 eye = player.getEyePosition();
+        Vec3 origin = shot.position();
+        if (origin.distanceToSqr(eye) > 1.1) {
+            return;
+        }
+        float yaw = player.getYRot();
+        Vec3 eyeShift = PeekMath.computeWallSafeLeanShift(shot.level(), player, eye, yaw, offset, 0.18);
+        Vec3 muzzleShift = PeekMath.computeWallSafeLeanShift(shot.level(), player, origin, yaw, offset, 0.18);
+        Vec3 next = PeekMath.projectileOrigin(origin, eye, eyeShift, muzzleShift);
+        if (next != origin) {
+            shot.setPos(next.x, next.y, next.z);
+        }
+    }
+
     public static void handleClientInput(
         ServerPlayer player, float targetAngleDeg, int targetDirection, boolean automatic, float leanScale
     ) {
         if (player == null || !player.isAlive()) {
+            return;
+        }
+        // Releases must also work while parkour blocks new input. Older clients send idle heartbeats.
+        if (targetDirection == 0 || (!automatic && !ServerConfig.keyPeekEnabled)) {
+            ServerPeekState state = STATES.get(player.getUUID());
+            if (state != null) {
+                state.release();
+            }
             return;
         }
         PeekRestrictions.Rules rules = PeekRestrictions.Rules.fromServerConfig();
@@ -44,17 +98,8 @@ public final class PeekServerRuntime {
         }
 
         int direction = Mth.clamp(targetDirection, -1, 1);
-        boolean resolvedAutomatic = automatic && direction != 0;
-        if (!resolvedAutomatic && !ServerConfig.keyPeekEnabled) {
-            direction = 0;
-            targetAngleDeg = 0.0F;
-        }
-        if (direction == 0) {
-            targetAngleDeg = 0.0F;
-        }
-
         ServerPeekState state = STATES.computeIfAbsent(player.getUUID(), ignored -> new ServerPeekState());
-        if (!resolvedAutomatic) {
+        if (!automatic) {
             boolean isDirectionSwitch = direction != 0
                 && state.acceptedManualDirection != 0
                 && direction != state.acceptedManualDirection;
@@ -85,15 +130,13 @@ public final class PeekServerRuntime {
         state.requestedDirection = direction;
         state.requestedAngleDeg = direction == 0 ? 0.0F : Mth.clamp(targetAngleDeg, -MAX_ANGLE_DEG, MAX_ANGLE_DEG);
         state.requestedScale = clampedScale;
-        state.automaticInput = resolvedAutomatic;
-        state.idleTicks = 0;
+        state.automaticInput = automatic;
     }
 
     public static void handleServerConfigReload(MinecraftServer server) {
         for (ServerPeekState state : STATES.values()) {
             if (!ServerConfig.keyPeekEnabled && !state.automaticInput) {
-                state.requestedDirection = 0;
-                state.requestedAngleDeg = 0.0F;
+                state.release();
             }
         }
         PeekNetworking.broadcastServerConfig(server);
@@ -119,12 +162,10 @@ public final class PeekServerRuntime {
         if (player == null || !ServerConfig.betterPeekModelEnabled) {
             return false;
         }
-        if (PeekRestrictions.isServerPeekBlocked(player)) {
-            return false;
-        }
         ServerPeekState state = STATES.get(player.getUUID());
         return state != null
-            && (Math.abs(state.angleChannel.value()) > 0.05F || Math.abs(state.offsetChannel.value()) > 0.005F);
+            && (Math.abs(state.angleChannel.value()) > 0.05F || Math.abs(state.offsetChannel.value()) > 0.005F)
+            && !PeekRestrictions.isServerPeekBlocked(player);
     }
 
     @SubscribeEvent
@@ -166,64 +207,39 @@ public final class PeekServerRuntime {
     }
 
     private static void updatePlayerState(ServerPlayer player, ServerPeekState state) {
-        PeekRestrictions.PlayerStateSnapshot snapshot = PeekRestrictions.PlayerStateSnapshot.capture(player);
-        PeekRestrictions.Rules rules = PeekRestrictions.Rules.fromServerConfig();
-        PeekRestrictions.AccessDecision decision = PeekRestrictions.evaluate(snapshot, rules);
-
-        if (decision == PeekRestrictions.AccessDecision.BLOCKED) {
-            state.requestedDirection = 0;
-            state.requestedAngleDeg = 0.0F;
-            state.automaticInput = false;
-        } else if (!ServerConfig.keyPeekEnabled && !state.automaticInput) {
-            state.requestedDirection = 0;
-            state.requestedAngleDeg = 0.0F;
+        if (state.peekCooldownTicks > 0) {
+            state.peekCooldownTicks--;
+        }
+        if (state.atRest()) {
+            return;
+        }
+        float targetOffset = 0.0F;
+        if (state.requestedDirection != 0) {
+            PeekRestrictions.PlayerStateSnapshot snapshot = PeekRestrictions.PlayerStateSnapshot.capture(player);
+            PeekRestrictions.AccessDecision decision = PeekRestrictions.evaluate(snapshot, PeekRestrictions.Rules.fromServerConfig());
+            if (decision == PeekRestrictions.AccessDecision.BLOCKED || (!ServerConfig.keyPeekEnabled && !state.automaticInput)) {
+                state.release();
+            } else if (decision == PeekRestrictions.AccessDecision.ALLOWED) {
+                targetOffset = ServerConfig.offsetForDirection(state.requestedDirection, PeekRestrictions.resolvePosture(snapshot))
+                    * state.requestedScale;
+            }
         }
 
-        int effectiveDirection = state.requestedDirection;
-        float effectiveAngle = effectiveDirection == 0 ? 0.0F : state.requestedAngleDeg;
-        PeekRestrictions.PeekPosture posture = PeekRestrictions.resolvePosture(snapshot);
-        float targetOffset = decision == PeekRestrictions.AccessDecision.VISUAL_ONLY
-            ? 0.0F
-            : ServerConfig.offsetForDirection(effectiveDirection, posture) * state.requestedScale;
-
         float duration = Math.max(0.0F, (float) ServerConfig.peekDurationSeconds);
+        float weightScale = state.requestedDirection != 0 && ServerConfig.peekWeightStrength > 0
+            ? GunWeight.peekDuration(GunWeight.equipped(player), ServerConfig.peekWeightStrength) : 1.0F;
         PeekDynamics.Params params = new PeekDynamics.Params(
             Math.max(0.18F, duration),
             Math.max(0.15F, duration * 0.85F),
             0.90F,
             duration,
             0.90F,
-            0.85F
+            0.85F,
+            weightScale
         );
 
-        float prevAngle = state.angleChannel.value();
-        float prevOffset = state.offsetChannel.value();
-        float nextAngle = state.angleChannel.step(effectiveAngle, TICK_DURATION_SECONDS, params);
-        float nextOffset = state.offsetChannel.step(targetOffset, TICK_DURATION_SECONDS, params);
-
-        if (Math.abs(nextAngle - prevAngle) > 5.0E-4F || Math.abs(nextOffset - prevOffset) > 5.0E-4F) {
-            state.changed = true;
-        }
-
-        if (state.peekCooldownTicks > 0) {
-            state.peekCooldownTicks--;
-        }
-
-        if (Math.abs(effectiveAngle) < 0.001F
-            && Math.abs(nextAngle) < 0.001F
-            && Math.abs(targetOffset) < 0.001F
-            && Math.abs(nextOffset) < 0.001F
-            && state.requestedDirection == 0) {
-            state.idleTicks++;
-        } else {
-            state.idleTicks = 0;
-        }
-
-        state.broadcastTicks++;
-        if (state.changed || state.broadcastTicks >= 10) {
-            PeekNetworking.broadcastPeekState(player, nextAngle, nextOffset);
-            state.broadcastTicks = 0;
-            state.changed = false;
+        if (state.advanceAndShouldBroadcast(targetOffset, params)) {
+            PeekNetworking.broadcastPeekState(player, state.angleChannel.value(), state.offsetChannel.value());
         }
     }
 
@@ -235,21 +251,46 @@ public final class PeekServerRuntime {
         return seconds <= 0.0F ? 0 : Math.max(1, Mth.ceil(seconds / TICK_DURATION_SECONDS));
     }
 
-    private static final class ServerPeekState {
-        private int requestedDirection;
-        private float requestedAngleDeg;
+    static final class ServerPeekState {
+        int requestedDirection;
+        float requestedAngleDeg;
         private float requestedScale = 1.0F;
         private final PeekDynamics.Channel angleChannel = new PeekDynamics.Channel();
         private final PeekDynamics.Channel offsetChannel = new PeekDynamics.Channel();
         private int acceptedManualDirection;
         private boolean automaticInput;
-        private boolean changed;
         private int broadcastTicks;
-        private int idleTicks;
-        private int peekCooldownTicks;
+        int peekCooldownTicks;
 
-        private boolean shouldRemove() {
-            return this.idleTicks >= 80;
+        void release() {
+            requestedDirection = 0;
+            requestedAngleDeg = 0.0F;
+            requestedScale = 0.0F;
+            acceptedManualDirection = 0;
+            automaticInput = false;
+        }
+
+        boolean advanceAndShouldBroadcast(float targetOffset, PeekDynamics.Params params) {
+            float prevAngle = angleChannel.value();
+            float prevOffset = offsetChannel.value();
+            float nextAngle = angleChannel.step(requestedAngleDeg, TICK_DURATION_SECONDS, params);
+            float nextOffset = offsetChannel.step(targetOffset, TICK_DURATION_SECONDS, params);
+            // The final snap can be smaller than the delta threshold. Always publish exact center.
+            broadcastTicks++;
+            if (Math.abs(nextAngle - prevAngle) > 5.0E-4F || Math.abs(nextOffset - prevOffset) > 5.0E-4F
+                || broadcastTicks >= 10 || atRest()) {
+                broadcastTicks = 0;
+                return true;
+            }
+            return false;
+        }
+
+        boolean atRest() {
+            return requestedDirection == 0 && angleChannel.isSettledAt(0.0F) && offsetChannel.isSettledAt(0.0F);
+        }
+
+        boolean shouldRemove() {
+            return peekCooldownTicks == 0 && atRest();
         }
     }
 }

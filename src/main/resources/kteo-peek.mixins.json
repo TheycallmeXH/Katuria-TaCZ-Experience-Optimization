@@ -6,6 +6,7 @@
   "compatibilityLevel": "JAVA_17",
   "refmap": "katuria_tacz_opt.refmap.json",
   "mixins": [
+    "ProjectileLaunchMixin",
     "tacz.EntityUtilMixin",
     "tacz.EntityKineticBulletMixin",
     "taczadditions.GunTuckMathMixin"
@@ -13,6 +14,8 @@
   "client": [
     "client.CameraMixin",
     "tacz.CameraSetupEventMixin",
+    "tacz.ShootResultMixin",
+    "taczadditions.GunTuckUpdateMixin",
     "taczadditions.LaserDotHandlerMixin",
     "taczadvanced.TaczAdvancedEventsMixin",
     "firstbody.FirstBodyClientMixin"

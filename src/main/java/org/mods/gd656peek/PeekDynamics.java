@@ -22,6 +22,7 @@ public final class PeekDynamics {
         public final float minDurationSeconds;
         public final float velocityCarryOver;
         public final float curveExponent;
+        private final float weightScale;
 
         public Params(
             float inDurationSeconds,
@@ -31,6 +32,13 @@ public final class PeekDynamics {
             float velocityCarryOver,
             float curveExponent
         ) {
+            this(inDurationSeconds, outDurationSeconds, switchDurationMultiplier, minDurationSeconds,
+                velocityCarryOver, curveExponent, 1.0F);
+        }
+
+        public Params(float inDurationSeconds, float outDurationSeconds, float switchDurationMultiplier,
+                      float minDurationSeconds, float velocityCarryOver, float curveExponent, float weightScale) {
+            this.weightScale = weightScale;
             this.inDurationSeconds = Math.max(0.0F, inDurationSeconds);
             this.outDurationSeconds = Math.max(0.0F, outDurationSeconds);
             this.switchDurationMultiplier = clamp(switchDurationMultiplier, 0.2F, 3.0F);
@@ -61,6 +69,11 @@ public final class PeekDynamics {
 
         public float velocity() {
             return this.velocity;
+        }
+
+        public boolean isSettledAt(float target) {
+            return this.value == target && this.innerValue == target
+                && this.velocity == 0.0F && this.innerVelocity == 0.0F;
         }
 
         public void reset() {
@@ -151,14 +164,21 @@ public final class PeekDynamics {
             }
 
             boolean returningSegment = isReturningToCenter(this.value, target);
+            // Scale the live segment so switching weapons never restarts the spring or shortens the server floor.
             float effectiveDuration = returningSegment
                 ? this.segmentDuration
                 : Math.max(this.segmentDuration, params.minDurationSeconds);
+            if (!returningSegment && target != 0.0F) {
+                effectiveDuration = Math.max(effectiveDuration * params.weightScale, params.minDurationSeconds);
+            }
             if (effectiveDuration <= MIN_EFFECTIVE_DURATION) {
                 snapTo(target);
                 return this.value;
             }
 
+            if (isSettledAt(target)) {
+                return this.value;
+            }
             stepDoubleDamped(target, dt, effectiveDuration, params.curveExponent);
 
             this.value = sanitize(this.value);

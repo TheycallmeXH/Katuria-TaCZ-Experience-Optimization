@@ -41,6 +41,9 @@ public final class RecoilCurveConfig {
     public static final ForgeConfigSpec.DoubleValue ONSET_SHARPNESS_CONFIG;
     public static final ForgeConfigSpec.DoubleValue RECOVERY_SMOOTHNESS_CONFIG;
     public static final ForgeConfigSpec.DoubleValue RHYTHM_RESET_SCALE_CONFIG;
+    private static final ForgeConfigSpec.BooleanValue FATIGUE_ENABLED;
+    private static final ForgeConfigSpec.DoubleValue FATIGUE_WEIGHT;
+    private static final ForgeConfigSpec.DoubleValue FATIGUE_STRENGTH, FATIGUE_FREQUENCY_SCALE, FATIGUE_BUILD, FATIGUE_RECOVERY, CROUCH_EFFORT;
 
     public static final ForgeConfigSpec SPEC;
 
@@ -103,6 +106,19 @@ public final class RecoilCurveConfig {
                 .defineInRange("rhythmResetScale", 1.0, 0.50, 1.60);
         BUILDER.pop();
 
+        BUILDER.comment("Camera-only ADS fatigue, independent of recoil curve shaping.").push("arm_fatigue");
+        FATIGUE_ENABLED = BUILDER.define("enabled", true);
+        FATIGUE_WEIGHT = BUILDER.comment("Gun weight influence on ADS effort. 0 = off, 1 = normal.")
+                .defineInRange("weightStrength", 1.0, 0.0, 2.0);
+        FATIGUE_STRENGTH = BUILDER.comment("ADS fatigue camera sway amplitude multiplier. 0 = off, 1 = default.")
+                .defineInRange("strength", 1.0, 0.0, 2.0);
+        FATIGUE_FREQUENCY_SCALE = BUILDER.comment("ADS fatigue sway frequency multiplier. Lower = slower, heavier sway; 1.0 = default.")
+                .defineInRange("frequencyScale", 1.0, 0.2, 1.5);
+        FATIGUE_BUILD = BUILDER.defineInRange("buildSeconds", 3.0, 0.5, 12.0);
+        FATIGUE_RECOVERY = BUILDER.defineInRange("recoverySeconds", 4.0, 0.5, 20.0);
+        CROUCH_EFFORT = BUILDER.comment("Fatigue build effort multiplier while crouched. 0 = no buildup while crouched, 1 = same as standing.")
+                .defineInRange("crouchEffort", 0.75, 0.0, 1.0);
+        BUILDER.pop();
         SPEC = BUILDER.build();
     }
 
@@ -118,6 +134,13 @@ public final class RecoilCurveConfig {
     public static double onsetSharpness = 1.0;
     public static double recoverySmoothness = 1.0;
     public static double rhythmResetScale = 1.0;
+    public static boolean fatigueEnabled = true;
+    public static double fatigueWeightStrength = 1.0;
+    public static double fatigueStrength = 1.0;
+    public static double fatigueFrequencyScale = 1.0;
+    public static double fatigueBuildSeconds = 3.0;
+    public static double fatigueRecoverySeconds = 4.0;
+    public static double crouchEffort = 0.75;
 
     private static final EnumMap<RecoilWeaponKind, Double> bakedClassGains = new EnumMap<>(RecoilWeaponKind.class);
     private static final EnumMap<RecoilFireMode.ModeType, Double> bakedModeGains = new EnumMap<>(RecoilFireMode.ModeType.class);
@@ -180,6 +203,13 @@ public final class RecoilCurveConfig {
             return;
         }
         enabled = ENABLED_CONFIG.get();
+        fatigueEnabled = FATIGUE_ENABLED.get();
+        fatigueWeightStrength = RecoilCurveTuning.clamp(FATIGUE_WEIGHT.get(), 0, 2, 1);
+        fatigueStrength = RecoilCurveTuning.clamp(FATIGUE_STRENGTH.get(), 0, 2, 1);
+        fatigueFrequencyScale = RecoilCurveTuning.clamp(FATIGUE_FREQUENCY_SCALE.get(), 0.2, 1.5, 1.0);
+        fatigueBuildSeconds = RecoilCurveTuning.clamp(FATIGUE_BUILD.get(), 0.5, 12, 3);
+        fatigueRecoverySeconds = RecoilCurveTuning.clamp(FATIGUE_RECOVERY.get(), 0.5, 20, 4);
+        crouchEffort = RecoilCurveTuning.clamp(CROUCH_EFFORT.get(), 0, 1, 0.75);
         blend = RecoilCurveTuning.clamp(BLEND_CONFIG.get(), 0.0, 1.0, 1.0);
         vertical = RecoilCurveTuning.clamp(VERTICAL_CONFIG.get(), 0.1, 2.0, 1.0);
         horizontal = RecoilCurveTuning.clamp(HORIZONTAL_CONFIG.get(), 0.1, 2.0, 1.0);
@@ -214,6 +244,13 @@ public final class RecoilCurveConfig {
             return;
         }
         ENABLED_CONFIG.set(enabled);
+        FATIGUE_ENABLED.set(fatigueEnabled);
+        FATIGUE_WEIGHT.set(RecoilCurveTuning.clamp(fatigueWeightStrength, 0, 2, 1));
+        FATIGUE_STRENGTH.set(RecoilCurveTuning.clamp(fatigueStrength, 0, 2, 1));
+        FATIGUE_FREQUENCY_SCALE.set(RecoilCurveTuning.clamp(fatigueFrequencyScale, 0.2, 1.5, 1.0));
+        FATIGUE_BUILD.set(RecoilCurveTuning.clamp(fatigueBuildSeconds, 0.5, 12, 3));
+        FATIGUE_RECOVERY.set(RecoilCurveTuning.clamp(fatigueRecoverySeconds, 0.5, 20, 4));
+        CROUCH_EFFORT.set(RecoilCurveTuning.clamp(crouchEffort, 0, 1, 0.75));
         BLEND_CONFIG.set(RecoilCurveTuning.clamp(blend, 0.0, 1.0, 1.0));
         VERTICAL_CONFIG.set(RecoilCurveTuning.clamp(vertical, 0.1, 2.0, 1.0));
         HORIZONTAL_CONFIG.set(RecoilCurveTuning.clamp(horizontal, 0.1, 2.0, 1.0));

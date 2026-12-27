@@ -151,6 +151,8 @@
   "gd656peek.config.proneOffsetMultiplier": "Prone Offset Multiplier",
   "gd656peek.config.proneOffsetMultiplier.tooltip": "Lateral shift multiplier while prone (0 = visual lean only).",
   "gd656peek.config.peekDurationSeconds": "Server Minimum Duration (s)",
+  "gd656peek.config.peekWeightStrength": "Gun Weight Effect on Lean Speed",
+  "gd656peek.config.peekWeightStrength.tooltip": "0 off, 1 default, 2 strong. Heavier guns lean and switch sides more slowly. Reference weight: 3.5 including attachments. The server minimum and return speed are unchanged.",
   "gd656peek.config.peekDurationSeconds.tooltip": "Lower bound for client lean duration to prevent instant jitter peeks.",
   "gd656peek.config.peekIntervalSeconds": "Peek Cooldown (s)",
   "gd656peek.config.peekIntervalSeconds.tooltip": "Cooldown between repeated same-side peeks (0 = disabled).",

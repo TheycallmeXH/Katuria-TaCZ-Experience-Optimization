@@ -25,6 +25,9 @@ import org.lwjgl.opengl.GL14;
 import org.lwjgl.opengl.GL30;
 import org.slf4j.Logger;
 
+import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+
 /**
  * 纯 GPU 两遍可分离 9-tap 真实高斯模糊（零 {@code glReadPixels} 回读、零自定义 GLSL 冲突）：
  *
@@ -53,10 +56,33 @@ public final class ScreenBlur {
     private static final Matrix4f ORTHO_01 = new Matrix4f().setOrtho(0f, 1f, 0f, 1f, -1f, 1f);
     private static final Matrix4f IDENTITY = new Matrix4f();
 
+    /**
+     * Oculus/Iris {@code HandRenderer} 将第一人称手部/枪械的 NDC Z 乘以 {@code 0.125f}，
+     * 对应窗口深度区间 {@code [0.4375, 0.5625]}；世界几何体（距镜头 > 0.12m）窗口深度严格大于 {@code 0.58}。
+     * 在光影最终合成后以 {@code 0.565f} 作为深度遮罩阈值，可精确仅模糊世界背景而保持 3D 枪械 100% 锐利。
+     */
+    static final float SHADER_HAND_DEPTH_CUTOFF = 0.565f;
+
+    // Oculus / Iris 可选反射桥（零硬依赖，精确检测当前是否启用了光影包）
+    private static boolean irisProbeInit;
+    private static Object irisApiInstance;
+    private static Method irisIsShaderPackInUse;
+
     private int pingFramebuffer = -1;
     private int pingTexture = -1;
     private int pongFramebuffer = -1;
     private int pongTexture = -1;
+
+    // 光影模式专用深度快照 FBO：在 AFTER_LEVEL 硬件拷贝深度（零着色器干扰），
+    // 供 finalizeLevelRendering() 之后做深度遮罩世界模糊
+    private int depthFramebuffer = -1;
+    private int depthTexture = -1;
+    private int depthWidth;
+    private int depthHeight;
+    private int depthSourceTexId = -1;
+    private int depthInternalFormat;
+    private boolean depthSnapshotValid;
+    private boolean depthMaskUnsupported;
 
     private int frameWidth;
     private int frameHeight;
@@ -242,8 +268,86 @@ public final class ScreenBlur {
         return Math.max(0.0f, Math.min(1.0f, value));
     }
 
+    /**
+     * 将目标窗口深度 {@code windowDepth ∈ (0, 1)} 映射为 {@link #ORTHO_01} 投影下的顶点 Z 坐标。
+     * ({@code ORTHO_01} 的 {@code near=-1, far=1}，故 {@code z_ndc = -z}、{@code z_win = 0.5 - 0.5*z}。)
+     */
+    static float depthMaskQuadZ(float windowDepth) {
+        float clamped = Math.max(0.0f, Math.min(1.0f, windowDepth));
+        return 1.0f - 2.0f * clamped;
+    }
+
+    /** 根据主帧缓冲深度纹理的 GL internalFormat 选择兼容的 glTexImage2D pixel format。 */
+    static int depthFormatForInternal(int internalFormat) {
+        if (internalFormat == GL30.GL_DEPTH24_STENCIL8 || internalFormat == GL30.GL_DEPTH32F_STENCIL8) {
+            return GL30.GL_DEPTH_STENCIL;
+        }
+        return GL11.GL_DEPTH_COMPONENT;
+    }
+
+    /** 根据主帧缓冲深度纹理的 GL internalFormat 选择兼容的 glTexImage2D pixel type。 */
+    static int depthTypeForInternal(int internalFormat) {
+        if (internalFormat == GL30.GL_DEPTH24_STENCIL8) {
+            return GL30.GL_UNSIGNED_INT_24_8;
+        }
+        if (internalFormat == GL30.GL_DEPTH32F_STENCIL8) {
+            return GL30.GL_FLOAT_32_UNSIGNED_INT_24_8_REV;
+        }
+        if (internalFormat == GL30.GL_DEPTH_COMPONENT32F) {
+            return GL11.GL_FLOAT;
+        }
+        if (internalFormat == GL14.GL_DEPTH_COMPONENT16) {
+            return GL11.GL_UNSIGNED_SHORT;
+        }
+        return GL11.GL_UNSIGNED_INT;
+    }
+
+    /** 根据主帧缓冲深度纹理的 GL internalFormat 选择 FBO 挂载点（纯深度或深度+模板）。 */
+    static int depthAttachmentForInternal(int internalFormat) {
+        if (internalFormat == GL30.GL_DEPTH24_STENCIL8 || internalFormat == GL30.GL_DEPTH32F_STENCIL8) {
+            return GL30.GL_DEPTH_STENCIL_ATTACHMENT;
+        }
+        return GL30.GL_DEPTH_ATTACHMENT;
+    }
+
+    /**
+     * 检测 Oculus / Iris 光影包当前是否处于启用状态（零硬依赖反射，支持 1.7+/1.8+ 与旧版包名）。
+     */
+    public static boolean isShaderPackActive() {
+        if (!irisProbeInit) {
+            irisProbeInit = true;
+            String[] candidates = {
+                    "net.irisshaders.iris.api.v0.IrisApi",
+                    "net.coderbot.iris.api.v0.IrisApi"
+            };
+            for (String className : candidates) {
+                try {
+                    Class<?> apiClass = Class.forName(className);
+                    Method getInstance = apiClass.getMethod("getInstance");
+                    Object instance = getInstance.invoke(null);
+                    if (instance != null) {
+                        Method inUse = apiClass.getMethod("isShaderPackInUse");
+                        irisApiInstance = instance;
+                        irisIsShaderPackInUse = inUse;
+                        break;
+                    }
+                } catch (ReflectiveOperationException | LinkageError ignored) {
+                    // 未安装或包名不匹配，尝试下一个
+                }
+            }
+        }
+        if (irisApiInstance == null || irisIsShaderPackInUse == null) {
+            return false;
+        }
+        try {
+            return Boolean.TRUE.equals(irisIsShaderPackInUse.invoke(irisApiInstance));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+            return false;
+        }
+    }
+
     public boolean isInitialized() {
-        return pingFramebuffer != -1 || pongFramebuffer != -1 || textureWrapper != null;
+        return pingFramebuffer != -1 || pongFramebuffer != -1 || depthFramebuffer != -1 || textureWrapper != null;
     }
 
     /**
@@ -269,7 +373,13 @@ public final class ScreenBlur {
         if (main == null || main.width <= 0 || main.height <= 0) {
             return;
         }
-        // 开启光影包时 RenderHandEvent 期间绑定的是光影自身的 gbuffer FBO，自动跳过以保护光影管线
+        // 开启 Oculus/Iris 光影包时，RenderHandEvent / AFTER_LEVEL 期间光影管线仍将
+        // GameRenderer.getPositionTexShader() 重定向至 ExtendedShader 并在 apply() 时强行切回 gbuffer FBO；
+        // 绝不可在此阶段运行高斯着色器，否则会以 1/4 视口把倒置纹理直接覆写进光影 gbuffer 左下角。
+        // 光影模式改由 captureDepthSnapshot + blurWorldPostFinalWithDepthMask 在最终合成后安全执行。
+        if (isShaderPackActive()) {
+            return;
+        }
         int currentDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
         if (currentDraw != main.frameBufferId) {
             return;
@@ -320,6 +430,183 @@ public final class ScreenBlur {
             disabled = true;
             close();
         }
+    }
+
+    /**
+     * 光影模式第 1 阶段（在 {@code RenderLevelStageEvent.AFTER_LEVEL} 调用，位于 Oculus
+     * {@code HandRenderer.renderSolid} 之后、{@code finalizeLevelRendering()} 之前）：
+     * 仅执行一次纯硬件深度 {@code glBlitFramebuffer}，把主缓冲的当前世界+枪械深度快照保存下来，
+     * 全程零着色器调用、零视口修改，100% 不干扰光影 gbuffer 管线。
+     */
+    public void captureDepthSnapshot(Minecraft minecraft) {
+        depthSnapshotValid = false;
+        if (disabled || depthMaskUnsupported) {
+            return;
+        }
+        RenderTarget main = minecraft.getMainRenderTarget();
+        if (main == null || main.width <= 0 || main.height <= 0) {
+            return;
+        }
+        int mainDepthTex = main.getDepthTextureId();
+        if (mainDepthTex <= 0) {
+            return;
+        }
+        if (depthFramebuffer == -1
+                || main.width != depthWidth
+                || main.height != depthHeight
+                || mainDepthTex != depthSourceTexId) {
+            if (!rebuildDepthSnapshot(main, mainDepthTex)) {
+                return;
+            }
+        }
+        if (depthFramebuffer == -1) {
+            return;
+        }
+
+        int prevRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        int prevDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        boolean scissor = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+        if (scissor) {
+            GL11.glDisable(GL11.GL_SCISSOR_TEST);
+        }
+        while (GL11.glGetError() != GL11.GL_NO_ERROR) {
+            // drain
+        }
+
+        GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, main.frameBufferId);
+        GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, depthFramebuffer);
+        GlStateManager._glBlitFrameBuffer(0, 0, main.width, main.height,
+                0, 0, depthWidth, depthHeight, GL11.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
+
+        int err = GL11.glGetError();
+        GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead);
+        GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDraw);
+        if (scissor) {
+            GL11.glEnable(GL11.GL_SCISSOR_TEST);
+        }
+
+        if (err != GL11.GL_NO_ERROR) {
+            LOGGER.warn("[Z-Tweaks] Shader depth snapshot blit failed with GL error 0x{}, falling back without shader world blur",
+                    Integer.toHexString(err));
+            depthMaskUnsupported = true;
+            releaseDepthSnapshot();
+            return;
+        }
+        depthSnapshotValid = true;
+    }
+
+    /**
+     * 光影模式第 2 阶段（在 Oculus {@code finalizeLevelRendering()} 完成后的 GUI 前阶段调用）：
+     * 此时 {@code isRenderingWorld == false}，{@code GameRenderer.getPositionTexShader()} 已恢复原版着色器，
+     * 且 {@code main.frameBufferId} 已包含最终色调映射后的世界与 3D 枪械画面。
+     * 利用第 1 阶段保存的深度快照与硬件深度测试（{@code GL_LESS}，阈值 {@link #SHADER_HAND_DEPTH_CUTOFF}），
+     * 仅对世界背景像素回写两轮 9-tap 高斯虚化，保持 3D 枪械像素 100% 锐利且完整保留光影材质。
+     */
+    public void blurWorldPostFinalWithDepthMask(Minecraft minecraft, float strength, float fadeProgress) {
+        float clampedProgress = clamp01(fadeProgress);
+        if (disabled || depthMaskUnsupported || !depthSnapshotValid
+                || clampedProgress <= FadeController.ACTIVE_EPSILON) {
+            return;
+        }
+        RenderTarget main = minecraft.getMainRenderTarget();
+        if (main == null || main.width <= 0 || main.height <= 0) {
+            return;
+        }
+        if (depthFramebuffer == -1 || main.width != depthWidth || main.height != depthHeight) {
+            return;
+        }
+        int currentDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        if (currentDraw != main.frameBufferId) {
+            return;
+        }
+        if (pingFramebuffer == -1
+                || pongFramebuffer == -1
+                || main.width != frameWidth
+                || main.height != frameHeight) {
+            int guiW = Math.max(1, minecraft.getWindow().getGuiScaledWidth());
+            int guiH = Math.max(1, minecraft.getWindow().getGuiScaledHeight());
+            rebuild(minecraft, main, guiW, guiH);
+        }
+        if (pingFramebuffer == -1 || pongFramebuffer == -1) {
+            return;
+        }
+
+        float radiusScale = computeWorldRadiusScale(strength, clampedProgress);
+        float compositeAlpha = computeWorldCompositeAlpha(clampedProgress);
+        if (radiusScale <= 0.0f || compositeAlpha <= 0.0f) {
+            return;
+        }
+
+        GlStateSnapshot state = captureGlState();
+        while (GL11.glGetError() != GL11.GL_NO_ERROR) {
+            // drain
+        }
+
+        // 1) 主缓冲 → ping（1/4 分辨率，保持原方向不翻转）
+        blitColor(main.frameBufferId, pingFramebuffer, main.width, main.height, blurWidth, blurHeight, false);
+
+        // 2) 两轮可分离 9-tap 高斯卷积（此时 isRenderingWorld=false，使用原版 POSITION_TEX）
+        runSeparableGaussianPass(radiusScale);
+        runSeparableGaussianPass(radiusScale * 1.65f);
+
+        // 3) 将本帧世界+枪械深度快照回拷至主缓冲深度附件，再用硬件深度测试仅覆写世界背景像素
+        GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, depthFramebuffer);
+        GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, main.frameBufferId);
+        GlStateManager._glBlitFrameBuffer(0, 0, depthWidth, depthHeight,
+                0, 0, main.width, main.height, GL11.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
+
+        compositeBlurredToMainDepthMasked(main, compositeAlpha, depthMaskQuadZ(SHADER_HAND_DEPTH_CUTOFF));
+
+        // 4) 清空主缓冲深度回 1.0，保证后续 GUI 渲染看到干净的深度缓冲
+        GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, main.frameBufferId);
+        RenderSystem.depthMask(true);
+        GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT);
+
+        int err = GL11.glGetError();
+        restoreGlState(state);
+
+        if (err != GL11.GL_NO_ERROR) {
+            LOGGER.warn("[Z-Tweaks] Post-final depth-masked world blur failed with GL error 0x{}, disabling shader world blur",
+                    Integer.toHexString(err));
+            depthMaskUnsupported = true;
+            releaseDepthSnapshot();
+        }
+    }
+
+    /** 按硬件深度测试（仅通过 z_frag < stored_depth 的世界背景像素）将 pingTexture 叠回主缓冲。 */
+    private void compositeBlurredToMainDepthMasked(RenderTarget main, float alpha, float quadZ) {
+        RenderSystem.setProjectionMatrix(ORTHO_01, VertexSorting.ORTHOGRAPHIC_Z);
+        PoseStack mv = RenderSystem.getModelViewStack();
+        mv.pushPose();
+        mv.setIdentity();
+        RenderSystem.applyModelViewMatrix();
+
+        RenderSystem.enableDepthTest();
+        RenderSystem.depthFunc(GL11.GL_LESS);
+        RenderSystem.depthMask(false);
+        RenderSystem.disableCull();
+        RenderSystem.setShader(GameRenderer::getPositionTexShader);
+        RenderSystem.setShaderTexture(0, pingTexture);
+        RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+
+        GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, main.frameBufferId);
+        GlStateManager._viewport(0, 0, main.width, main.height);
+
+        RenderSystem.enableBlend();
+        GL14.glBlendColor(1f, 1f, 1f, alpha);
+        RenderSystem.blendFuncSeparate(
+                GlStateManager.SourceFactor.CONSTANT_ALPHA,
+                GlStateManager.DestFactor.ONE_MINUS_CONSTANT_ALPHA,
+                GlStateManager.SourceFactor.ZERO,
+                GlStateManager.DestFactor.ONE);
+        drawFullscreenQuad(0f, 0f, quadZ);
+
+        GL14.glBlendColor(1f, 1f, 1f, 1f);
+        RenderSystem.defaultBlendFunc();
+        RenderSystem.enableBlend();
+        RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+        mv.popPose();
+        RenderSystem.applyModelViewMatrix();
     }
 
     /** 将 pingTexture 按指定 RGB 透明度平滑叠加回主帧缓冲（保持目标 alpha 与深度缓冲不变）。 */
@@ -399,6 +686,11 @@ public final class ScreenBlur {
     }
 
     private boolean capturePanelBlur(RenderTarget main, float strength, float fadeProgress) {
+        // 确保当前绘制目标确为主帧缓冲（避免其他模组离线 UI FBO 导致采样错位）
+        int currentDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        if (currentDraw != main.frameBufferId) {
+            return false;
+        }
         GlStateSnapshot state = captureGlState();
         while (GL11.glGetError() != GL11.GL_NO_ERROR) {
             // drain
@@ -476,12 +768,16 @@ public final class ScreenBlur {
     }
 
     private static void drawFullscreenQuad(float du, float dv) {
+        drawFullscreenQuad(du, dv, 0f);
+    }
+
+    private static void drawFullscreenQuad(float du, float dv, float z) {
         BufferBuilder buf = Tesselator.getInstance().getBuilder();
         buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
-        buf.vertex(IDENTITY, 0f, 0f, 0f).uv(du, dv).endVertex();
-        buf.vertex(IDENTITY, 1f, 0f, 0f).uv(1f + du, dv).endVertex();
-        buf.vertex(IDENTITY, 1f, 1f, 0f).uv(1f + du, 1f + dv).endVertex();
-        buf.vertex(IDENTITY, 0f, 1f, 0f).uv(du, 1f + dv).endVertex();
+        buf.vertex(IDENTITY, 0f, 0f, z).uv(du, dv).endVertex();
+        buf.vertex(IDENTITY, 1f, 0f, z).uv(1f + du, dv).endVertex();
+        buf.vertex(IDENTITY, 1f, 1f, z).uv(1f + du, 1f + dv).endVertex();
+        buf.vertex(IDENTITY, 0f, 1f, z).uv(du, 1f + dv).endVertex();
         BufferUploader.drawWithShader(buf.end());
     }
 
@@ -564,9 +860,81 @@ public final class ScreenBlur {
                 0, 0, dstW, dstH, GL11.GL_COLOR_BUFFER_BIT, GL11.GL_LINEAR);
     }
 
+    private boolean rebuildDepthSnapshot(RenderTarget main, int mainDepthTex) {
+        releaseDepthSnapshot();
+
+        int prevTex = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        GlStateManager._bindTexture(mainDepthTex);
+        int queriedFormat = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_INTERNAL_FORMAT);
+        GlStateManager._bindTexture(prevTex);
+        int internalFormat = queriedFormat > 0 ? queriedFormat : GL14.GL_DEPTH_COMPONENT24;
+
+        int previousDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        int previousRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        while (GL11.glGetError() != GL11.GL_NO_ERROR) {
+            // drain
+        }
+
+        int tex = TextureUtil.generateTextureId();
+        GlStateManager._bindTexture(tex);
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, internalFormat, main.width, main.height, 0,
+                depthFormatForInternal(internalFormat), depthTypeForInternal(internalFormat), (ByteBuffer) null);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+        GlStateManager._bindTexture(prevTex);
+
+        int fbo = GlStateManager.glGenFramebuffers();
+        GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
+        GlStateManager._glFramebufferTexture2D(GL30.GL_FRAMEBUFFER,
+                depthAttachmentForInternal(internalFormat), GL11.GL_TEXTURE_2D, tex, 0);
+        GL11.glDrawBuffer(GL11.GL_NONE);
+        GL11.glReadBuffer(GL11.GL_NONE);
+        int status = GlStateManager.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
+        int err = GL11.glGetError();
+
+        GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, previousRead);
+        GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, previousDraw);
+
+        if (status != GL30.GL_FRAMEBUFFER_COMPLETE || err != GL11.GL_NO_ERROR) {
+            LOGGER.warn("[Z-Tweaks] Shader depth snapshot FBO incomplete (status 0x{}, err 0x{}, fmt 0x{})",
+                    Integer.toHexString(status), Integer.toHexString(err), Integer.toHexString(internalFormat));
+            GlStateManager._glDeleteFramebuffers(fbo);
+            TextureUtil.releaseTextureId(tex);
+            depthMaskUnsupported = true;
+            return false;
+        }
+
+        depthTexture = tex;
+        depthFramebuffer = fbo;
+        depthWidth = main.width;
+        depthHeight = main.height;
+        depthSourceTexId = mainDepthTex;
+        depthInternalFormat = internalFormat;
+        return true;
+    }
+
+    private void releaseDepthSnapshot() {
+        depthSnapshotValid = false;
+        if (depthFramebuffer != -1) {
+            GlStateManager._glDeleteFramebuffers(depthFramebuffer);
+            depthFramebuffer = -1;
+        }
+        if (depthTexture != -1) {
+            TextureUtil.releaseTextureId(depthTexture);
+            depthTexture = -1;
+        }
+        depthWidth = 0;
+        depthHeight = 0;
+        depthSourceTexId = -1;
+        depthInternalFormat = 0;
+    }
+
     private record GlStateSnapshot(int readFbo, int drawFbo, int readBuf,
                                    int vpX, int vpY, int vpW, int vpH,
-                                   boolean scissor, boolean depthTest, boolean cull,
+                                   boolean scissor, boolean depthTest, boolean depthMask,
+                                   int depthFunc, boolean cull, boolean blend,
                                    Matrix4f proj, VertexSorting sort) {
     }
 
@@ -578,13 +946,16 @@ public final class ScreenBlur {
         GL11.glGetIntegerv(GL11.GL_VIEWPORT, vp);
         boolean scissor = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
         boolean depthTest = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
+        boolean depthMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
+        int depthFunc = GL11.glGetInteger(GL11.GL_DEPTH_FUNC);
         boolean cull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
+        boolean blend = GL11.glIsEnabled(GL11.GL_BLEND);
         if (scissor) {
             GL11.glDisable(GL11.GL_SCISSOR_TEST);
         }
         return new GlStateSnapshot(readFbo, drawFbo, readBuf,
                 vp[0], vp[1], vp[2], vp[3],
-                scissor, depthTest, cull,
+                scissor, depthTest, depthMask, depthFunc, cull, blend,
                 new Matrix4f(RenderSystem.getProjectionMatrix()),
                 RenderSystem.getVertexSorting());
     }
@@ -603,11 +974,17 @@ public final class ScreenBlur {
         } else {
             RenderSystem.disableDepthTest();
         }
-        RenderSystem.depthMask(true);
+        RenderSystem.depthMask(s.depthMask());
+        RenderSystem.depthFunc(s.depthFunc());
         if (s.cull()) {
             RenderSystem.enableCull();
         } else {
             RenderSystem.disableCull();
+        }
+        if (s.blend()) {
+            RenderSystem.enableBlend();
+        } else {
+            RenderSystem.disableBlend();
         }
         RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
     }
@@ -615,6 +992,7 @@ public final class ScreenBlur {
     /** 屏幕关闭 / 重建前释放纹理与 FBO；保持 GlStateManager 状态一致。 */
     public void close() {
         ZtUi.clearBlur();
+        releaseDepthSnapshot();
         if (textureWrapper != null) {
             Minecraft.getInstance().getTextureManager().release(TEXTURE_ID);
             textureWrapper = null;

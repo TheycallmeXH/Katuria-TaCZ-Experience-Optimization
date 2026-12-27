@@ -20,7 +20,6 @@ import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.Pose;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.client.event.RenderPlayerEvent;
@@ -112,7 +111,7 @@ public final class RunBrakeController {
                     default -> -1;
                 };
                 if (mode >= 0) {
-                    RunBrakeNetwork.sendBrakeRequestToServer(mode);
+                    RunBrakeNetwork.sendBrakeRequestToServer(mode, state.parcoolSprint());
                 }
             }
         }
@@ -130,6 +129,13 @@ public final class RunBrakeController {
     }
 
     @SubscribeEvent
+    public static void onRenderTick(TickEvent.RenderTickEvent event) {
+        if (event.phase == TickEvent.Phase.END && !PUSHED_ROOT_DEPTH.isEmpty()) {
+            PUSHED_ROOT_DEPTH.clear();
+        }
+    }
+
+    @SubscribeEvent
     public static void onClientLogout(ClientPlayerNetworkEvent.LoggingOut event) {
         clear();
     }
@@ -143,7 +149,7 @@ public final class RunBrakeController {
      * Invoked via reflection by {@link RunBrakeNetwork} on the client main thread when another
      * nearby player starts or cancels a running brake.
      */
-    public static void onRemoteBrakeSync(int entityId, int mode) {
+    public static void onRemoteBrakeSync(int entityId, int mode, boolean parcoolSprint) {
         if (!RunBrakeConfig.enabled || LegMovementCompat.isLegacyTaaLoaded()) {
             return;
         }
@@ -159,6 +165,8 @@ public final class RunBrakeController {
         RunBrakeKinematics.PlayerBrakeState state = getOrCreateState(remotePlayer);
         RunBrakeConfig.syncInto(SCRATCH_TUNING);
         captureContext(remotePlayer, SCRATCH_CONTEXT);
+        // By packet arrival the FastRun action may already have ended.
+        SCRATCH_CONTEXT.parcoolFastRunning = parcoolSprint;
         LegPose latestLegs = LegMovementController.getLatestSmoothedPose(entityId);
         RunBrakeKinematics.applyRemoteBrakeSync(state, mode, SCRATCH_CONTEXT, SCRATCH_TUNING, latestLegs);
     }
@@ -182,7 +190,7 @@ public final class RunBrakeController {
             return 0.0F;
         }
         RunBrakeKinematics.PlayerBrakeState state = STATES.get(player.getId());
-        if (state == null) {
+        if (state == null || state.phase() != RunBrakeKinematics.Phase.BRAKING) {
             return 0.0F;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -218,21 +226,23 @@ public final class RunBrakeController {
         if (LegMovementCompat.isFirstPersonModelBodyPass(player)) {
             return;
         }
-        // Never stack a second root lean on top of ParCool's setupRotations BODY quaternion
-        if (ParCoolCompat.isCancellingSetupRotations(player) || ParCoolCompat.isPlayingBlockingAnimation(player)) {
-            return;
-        }
-
         RunBrakeKinematics.PlayerBrakeState state = STATES.get(player.getId());
-        if (state == null) {
+        if (state == null || (state.phase() == RunBrakeKinematics.Phase.IDLE && state.rootWeight() == 0.0)) {
             return;
         }
         // Keep root pose up-to-date on the very first frame before setupAnim executes, using real leg phase & heading
         RunBrakeConfig.syncInto(SCRATCH_TUNING);
         captureContext(player, SCRATCH_CONTEXT);
+        // Never stack a second root lean on top of ParCool's setupRotations BODY quaternion.
+        if (SCRATCH_CONTEXT.parcoolCancellingSetupRotations || SCRATCH_CONTEXT.parcoolBlocking) {
+            return;
+        }
         double dt = state.computeRenderDeltaSeconds(System.nanoTime(), mc.isPaused());
-        double sprintPhase = LegMovementController.getLatestPhase(player.getId());
-        double relAngle = LegMovementController.getLatestRelativeAngleDeg(player.getId());
+        boolean tacticalLegs = LegMovementController.getLatestSmoothedPose(player.getId()) != null;
+        // HumanoidModel uses cos(limbSwing * 0.6662) when walking.
+        double sprintPhase = tacticalLegs ? LegMovementController.getLatestPhase(player.getId())
+                : 0.25 + player.walkAnimation.position(event.getPartialTick()) * 0.6662 / (2.0 * Math.PI);
+        double relAngle = tacticalLegs ? LegMovementController.getLatestRelativeAngleDeg(player.getId()) : 0.0;
         RunBrakeKinematics.updateRenderFrame(state, SCRATCH_CONTEXT, SCRATCH_TUNING, sprintPhase, relAngle, dt);
 
         double rootWeight = state.rootWeight();
@@ -288,33 +298,9 @@ public final class RunBrakeController {
     }
 
     private static void captureContext(AbstractClientPlayer player, RunBrakeKinematics.ContextFlags out) {
-        out.resetDefaults();
-        if (player == null) {
-            out.alive = false;
-            return;
-        }
-        out.alive = player.isAlive();
-        out.spectator = player.isSpectator();
-        out.riding = player.isPassenger() || player.getVehicle() != null;
-        out.swimming = player.isSwimming() || (player.isInWater() && player.getPose() == Pose.SWIMMING);
-        out.sleeping = player.isSleeping() || player.getPose() == Pose.SLEEPING;
-        out.fallFlyingOrGliding = player.isFallFlying()
-                || player.getPose() == Pose.FALL_FLYING
-                || ExternalModCompat.isGlidingWithGlider(player);
-        out.onClimbable = player.onClimbable();
-        out.onGround = player.onGround();
-        out.crouching = player.isCrouching() || player.getPose() == Pose.CROUCHING;
-
-        ParCoolCompat.Snapshot parcool = ParCoolCompat.inspect(player);
-        out.sprinting = player.isSprinting() || parcool.fastRunning;
-        out.parcoolBlocking = parcool.blockingAction || ParCoolCompat.hasBlockingParkourAnimation(player);
-        out.parcoolCancellingSetupRotations = ParCoolCompat.isCancellingSetupRotations(player);
-        out.proneOrCrawling = player.isVisuallyCrawling()
-                || player.getPose() == Pose.SWIMMING
-                || TaczCompat.isCrawling(player)
-                || parcool.crawling;
-        out.taczTweaksSliding = TaczCompat.isTaczTweaksSliding(player);
-        out.holdingGun = LegMovementCompat.isHoldingTaczGun(player);
+        ParCoolCompat.Snapshot parcool = LegMovementCompat.captureContext(player, out);
+        out.parcoolCancellingSetupRotations = ParCoolCompat.isCancellingSetupRotations(player)
+                || ParCoolCompat.hasLegacySprintLean(player, parcool);
 
         if (player instanceof LocalPlayer local) {
             out.localPlayer = true;

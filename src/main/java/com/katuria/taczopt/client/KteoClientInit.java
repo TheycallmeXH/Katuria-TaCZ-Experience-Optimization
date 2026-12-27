@@ -5,6 +5,9 @@ import com.katuria.taczopt.animation.brake.RunBrakeConfig;
 import com.katuria.taczopt.animation.door.DoorAnimationConfig;
 import com.katuria.taczopt.animation.door.DoorInteractionClientRuntime;
 import com.katuria.taczopt.animation.legs.LegMovementConfig;
+import com.katuria.taczopt.animation.legs.LegMovementCompat;
+import com.katuria.taczopt.muzzle.MuzzleHeatConfig;
+import com.katuria.taczopt.muzzle.MuzzleHeatRuntime;
 import com.katuria.taczopt.recoil.RecoilCurveConfig;
 import com.katuria.taczopt.recoil.RecoilCurveRuntime;
 import com.txttext.taczlabs.config.ClientConfig;
@@ -12,6 +15,7 @@ import com.ztweaks.client.ZtConfigScreen;
 import com.ztweaks.config.ZtConfig;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.ConfigScreenHandler;
+import net.minecraftforge.client.event.RegisterClientReloadListenersEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.ModList;
 import net.minecraftforge.fml.ModLoadingContext;
@@ -66,8 +70,14 @@ public final class KteoClientInit {
                 RecoilCurveConfig.SPEC,
                 KaturiaTaczOptMod.MOD_ID + "/recoil_curves.toml"
         );
+        ModLoadingContext.get().registerConfig(
+                ModConfig.Type.CLIENT,
+                MuzzleHeatConfig.SPEC,
+                KaturiaTaczOptMod.MOD_ID + "/muzzle_heat.toml"
+        );
         DoorInteractionClientRuntime.registerClientEvents();
         RecoilCurveRuntime.registerClientEvents();
+        MuzzleHeatRuntime.registerClientEvents();
         ModLoadingContext.get().registerExtensionPoint(
                 ConfigScreenHandler.ConfigScreenFactory.class,
                 () -> new ConfigScreenHandler.ConfigScreenFactory((mc, parent) -> {
@@ -87,6 +97,12 @@ public final class KteoClientInit {
         @SubscribeEvent
         static void onClientSetup(FMLClientSetupEvent event) {
             event.enqueueWork(PlayerAnimatorBridge::initializeIfPresent);
+            event.enqueueWork(LegMovementCompat::registerLegacyPoseCompat);
+        }
+
+        @SubscribeEvent
+        static void onRegisterClientReloadListeners(RegisterClientReloadListenersEvent event) {
+            MuzzleHeatRuntime.onRegisterReloadListeners(event);
         }
     }
 }

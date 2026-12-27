@@ -9,15 +9,7 @@ displayName = "${mod_name}"
 logoFile = "icon.png"
 authors = "Katuria (Integration, Rewrite & Optimizations), Minecraft_GD656 (GD656Peek), Txt_Text (TaCZ: Labs), MR1ZK (TaCZ: Z-Tweaks), Locknar (Tacz-Animation-Additions), TaCZ FPS Recoil Curves"
 credits = "Original upstream projects & authors: GD656Peek by Minecraft_GD656 (MIT; enhanced via TheycallmeXH/GD656Peek-Unofficial), TaCZ: Labs by Txt_Text (GPL-3.0; enhanced via TheycallmeXH/TaCZ-Labs-Unofficial), TaCZ: Z-Tweaks by MR1ZK (GPL-3.0; via TheycallmeXH/tacz-z-tweaks), Tacz-Animation-Additions by Locknar (8-way tactical legs, running brake & door-reach inspiration, cleanly rewritten for TaCZ 1.2.0), and TaCZ FPS Recoil Curves (fpscurve 1.1.0, MIT; integrated & optimized with frame-rate-independent curve evaluation)."
-description = '''All-in-one Minecraft 1.20.1 Forge experience optimization suite for Timeless and Classics Zero (TaCZ):
-
-- Tactical Peek & Cover (GD656Peek Enhanced): Frame-rate-independent C2 leaning, wall-clearance anti-clip, 3-part TaCZ hitboxes, corner brace stabilization, Shoulder Surfing Reloaded & dual-version ParCool 4.x/3.x support.
-- Crosshair & R6S Kill Indicator (TaCZ: Labs Unofficial): Dynamic batched crosshairs, R6S-style converging kill X, ADS 3D true-sight & third-person impact projection, CrosshairBobbingMod / TaCZ Tweaks / gd656killicon synergy.
-- Tarkov-Style 3D Weapon Refit UI (TaCZ: Z-Tweaks): Floating 3D attachment callouts, orbit camera, hover virtual preview, 5 built-in themes, smooth fade-in/out 9-tap GPU Gaussian blur, TaCZ 1.2.0 risers & presets.
-- Tactical Animations: Rewritten 8-way directional legs, running brake deceleration with rigid-rig 3P root lean, TaCZ-only 1P/3P door-interaction hand reach, and tacz_first_to_third + ParCool anti-gun-fly guards.
-- Optimized FPS Recoil Curves (TaCZ FPS Recoil Curves): Per-weapon-class (8 classes), per-fire-mode (SEMI/BURST/AUTO), and sustained-fire spline recoil shaping with frame-rate-independent evaluation, presets, and automatic standalone fpscurve yield guard.
-
-Features unified Cloth Config UI, automatic lossless legacy config migration, and strict dedicated-server safety.'''
+description = '''${mod_description}'''
 
 [[dependencies."${mod_id}"]]
 modId = "forge"

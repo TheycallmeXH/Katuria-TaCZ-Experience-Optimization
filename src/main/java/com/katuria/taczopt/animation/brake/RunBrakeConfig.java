@@ -19,6 +19,8 @@ public final class RunBrakeConfig {
 
     public static final ForgeConfigSpec.BooleanValue ENABLED_CONFIG;
     public static final ForgeConfigSpec.BooleanValue ONLY_WHEN_HOLDING_GUN_CONFIG;
+    public static final ForgeConfigSpec.BooleanValue VANILLA_SPRINT_CONFIG;
+    public static final ForgeConfigSpec.BooleanValue PARCOOL_FAST_RUN_CONFIG;
     public static final ForgeConfigSpec.BooleanValue ENABLE_ROOT_LEAN_CONFIG;
     public static final ForgeConfigSpec.BooleanValue ENABLE_IN_FIRST_PERSON_BODY_CONFIG;
 
@@ -39,6 +41,12 @@ public final class RunBrakeConfig {
         ONLY_WHEN_HOLDING_GUN_CONFIG = BUILDER
                 .comment("Only trigger running brake animation while holding a TaCZ firearm.")
                 .define("onlyWhenHoldingGun", true);
+        VANILLA_SPRINT_CONFIG = BUILDER
+                .comment("Enable brake after vanilla sprinting. Disable onlyWhenHoldingGun for empty hands and other items.")
+                .define("enableVanillaSprint", true);
+        PARCOOL_FAST_RUN_CONFIG = BUILDER
+                .comment("Enable brake after ParCool FastRun/SuperSprint, independent of the sprint leg animation.")
+                .define("enableParCoolFastRun", true);
         ENABLE_ROOT_LEAN_CONFIG = BUILDER
                 .comment("Apply subtle 3rd-person forward lean, cornering bank, and deceleration pitch during sprint/brake (automatically yields to ParCool & never detaches 3P guns).")
                 .define("enableRootLean", true);
@@ -69,6 +77,8 @@ public final class RunBrakeConfig {
     // Baked primitive fields for zero-overhead per-frame access
     public static boolean enabled = true;
     public static boolean onlyWhenHoldingGun = true;
+    public static boolean enableVanillaSprint = true;
+    public static boolean enableParCoolFastRun = true;
     public static boolean enableRootLean = true;
     public static boolean enableInFirstPersonBody = true;
 
@@ -101,6 +111,8 @@ public final class RunBrakeConfig {
         }
         enabled = ENABLED_CONFIG.get();
         onlyWhenHoldingGun = ONLY_WHEN_HOLDING_GUN_CONFIG.get();
+        enableVanillaSprint = VANILLA_SPRINT_CONFIG.get();
+        enableParCoolFastRun = PARCOOL_FAST_RUN_CONFIG.get();
         enableRootLean = ENABLE_ROOT_LEAN_CONFIG.get();
         enableInFirstPersonBody = ENABLE_IN_FIRST_PERSON_BODY_CONFIG.get();
 
@@ -117,6 +129,8 @@ public final class RunBrakeConfig {
         }
         ENABLED_CONFIG.set(enabled);
         ONLY_WHEN_HOLDING_GUN_CONFIG.set(onlyWhenHoldingGun);
+        VANILLA_SPRINT_CONFIG.set(enableVanillaSprint);
+        PARCOOL_FAST_RUN_CONFIG.set(enableParCoolFastRun);
         ENABLE_ROOT_LEAN_CONFIG.set(enableRootLean);
         ENABLE_IN_FIRST_PERSON_BODY_CONFIG.set(enableInFirstPersonBody);
 
@@ -136,6 +150,8 @@ public final class RunBrakeConfig {
     public static void syncInto(RunBrakeKinematics.Tuning target) {
         target.enabled = enabled;
         target.onlyWhenHoldingGun = onlyWhenHoldingGun;
+        target.enableVanillaSprint = enableVanillaSprint;
+        target.enableParCoolFastRun = enableParCoolFastRun;
         target.enableRootLean = enableRootLean;
         target.brakeDurationSeconds = brakeDurationSeconds;
         target.minSprintSecondsForBrake = minSprintSecondsForBrake;
@@ -145,16 +161,9 @@ public final class RunBrakeConfig {
     }
 
     public static RunBrakeKinematics.Tuning createTuningSnapshot() {
-        return new RunBrakeKinematics.Tuning(
-                enabled,
-                onlyWhenHoldingGun,
-                enableRootLean,
-                brakeDurationSeconds,
-                minSprintSecondsForBrake,
-                brakeIntensity,
-                entryBlendSeconds,
-                exitBlendSeconds
-        );
+        var tuning = RunBrakeKinematics.Tuning.defaults();
+        syncInto(tuning);
+        return tuning;
     }
 
     private static double clamp(double v, double min, double max) {

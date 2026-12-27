@@ -25,12 +25,14 @@ public final class LegMovementConfig {
     public static final ForgeConfigSpec.BooleanValue YIELD_TO_PARCOOL_FAST_RUN_CONFIG;
     public static final ForgeConfigSpec.BooleanValue ENABLE_IN_FIRST_PERSON_BODY_CONFIG;
     public static final ForgeConfigSpec.BooleanValue CONTINUOUS_DIAGONAL_BLENDING_CONFIG;
+    public static final ForgeConfigSpec.BooleanValue ENABLE_IN_PLACE_TURN_STEP_CONFIG;
 
     public static final ForgeConfigSpec.DoubleValue TRANSITION_BLEND_SECONDS_CONFIG;
     public static final ForgeConfigSpec.DoubleValue STRIDE_AMPLITUDE_CONFIG;
     public static final ForgeConfigSpec.DoubleValue CYCLE_SPEED_MULTIPLIER_CONFIG;
     public static final ForgeConfigSpec.DoubleValue CROUCH_STRIDE_SCALE_CONFIG;
     public static final ForgeConfigSpec.DoubleValue SPRINT_STRIDE_SCALE_CONFIG;
+    public static final ForgeConfigSpec.DoubleValue TURN_STEP_THRESHOLD_DEG_CONFIG;
 
     public static final ForgeConfigSpec SPEC;
 
@@ -61,6 +63,9 @@ public final class LegMovementConfig {
         CONTINUOUS_DIAGONAL_BLENDING_CONFIG = BUILDER
                 .comment("Smoothly blend adjacent 45-degree leg sectors for arbitrary movement angles.")
                 .define("continuousDiagonalBlending", true);
+        ENABLE_IN_PLACE_TURN_STEP_CONFIG = BUILDER
+                .comment("Play compact alternating pivot footsteps when turning in place while standing or crouching.")
+                .define("enableInPlaceTurnStep", true);
 
         TRANSITION_BLEND_SECONDS_CONFIG = BUILDER
                 .comment("Frame-rate-independent exponential smoothing time constant in seconds for direction & stance transitions.")
@@ -77,6 +82,9 @@ public final class LegMovementConfig {
         SPRINT_STRIDE_SCALE_CONFIG = BUILDER
                 .comment("Stride amplitude multiplier for the dedicated tactical sprint gait.")
                 .defineInRange("sprintStrideScale", 1.00, 0.70, 1.35);
+        TURN_STEP_THRESHOLD_DEG_CONFIG = BUILDER
+                .comment("Body yaw angle in degrees required to trigger an in-place turn footstep.")
+                .defineInRange("turnStepThresholdDeg", 30.0, 15.0, 60.0);
 
         BUILDER.pop();
         SPEC = BUILDER.build();
@@ -91,12 +99,14 @@ public final class LegMovementConfig {
     public static boolean yieldToParCoolFastRun = false;
     public static boolean enableInFirstPersonBody = true;
     public static boolean continuousDiagonalBlending = true;
+    public static boolean enableInPlaceTurnStep = true;
 
     public static double transitionBlendSeconds = 0.12;
     public static double strideAmplitude = 1.00;
     public static double cycleSpeedMultiplier = 1.00;
     public static double crouchStrideScale = 0.88;
     public static double sprintStrideScale = 1.00;
+    public static double turnStepThresholdDeg = 30.0;
 
     private LegMovementConfig() {
     }
@@ -127,12 +137,14 @@ public final class LegMovementConfig {
         yieldToParCoolFastRun = YIELD_TO_PARCOOL_FAST_RUN_CONFIG.get();
         enableInFirstPersonBody = ENABLE_IN_FIRST_PERSON_BODY_CONFIG.get();
         continuousDiagonalBlending = CONTINUOUS_DIAGONAL_BLENDING_CONFIG.get();
+        enableInPlaceTurnStep = ENABLE_IN_PLACE_TURN_STEP_CONFIG.get();
 
         transitionBlendSeconds = clamp(TRANSITION_BLEND_SECONDS_CONFIG.get(), 0.02, 0.50);
         strideAmplitude = clamp(STRIDE_AMPLITUDE_CONFIG.get(), 0.25, 1.50);
         cycleSpeedMultiplier = clamp(CYCLE_SPEED_MULTIPLIER_CONFIG.get(), 0.50, 2.00);
         crouchStrideScale = clamp(CROUCH_STRIDE_SCALE_CONFIG.get(), 0.40, 1.20);
         sprintStrideScale = clamp(SPRINT_STRIDE_SCALE_CONFIG.get(), 0.70, 1.35);
+        turnStepThresholdDeg = clamp(TURN_STEP_THRESHOLD_DEG_CONFIG.get(), 15.0, 60.0);
     }
 
     public static void saveToSpecAndBake() {
@@ -147,12 +159,14 @@ public final class LegMovementConfig {
         YIELD_TO_PARCOOL_FAST_RUN_CONFIG.set(yieldToParCoolFastRun);
         ENABLE_IN_FIRST_PERSON_BODY_CONFIG.set(enableInFirstPersonBody);
         CONTINUOUS_DIAGONAL_BLENDING_CONFIG.set(continuousDiagonalBlending);
+        ENABLE_IN_PLACE_TURN_STEP_CONFIG.set(enableInPlaceTurnStep);
 
         TRANSITION_BLEND_SECONDS_CONFIG.set(clamp(transitionBlendSeconds, 0.02, 0.50));
         STRIDE_AMPLITUDE_CONFIG.set(clamp(strideAmplitude, 0.25, 1.50));
         CYCLE_SPEED_MULTIPLIER_CONFIG.set(clamp(cycleSpeedMultiplier, 0.50, 2.00));
         CROUCH_STRIDE_SCALE_CONFIG.set(clamp(crouchStrideScale, 0.40, 1.20));
         SPRINT_STRIDE_SCALE_CONFIG.set(clamp(sprintStrideScale, 0.70, 1.35));
+        TURN_STEP_THRESHOLD_DEG_CONFIG.set(clamp(turnStepThresholdDeg, 15.0, 60.0));
 
         try {
             SPEC.save();
@@ -174,6 +188,8 @@ public final class LegMovementConfig {
         target.cycleSpeedMultiplier = cycleSpeedMultiplier;
         target.crouchStrideScale = crouchStrideScale;
         target.sprintStrideScale = sprintStrideScale;
+        target.enableInPlaceTurnStep = enableInPlaceTurnStep;
+        target.turnStepThresholdDeg = turnStepThresholdDeg;
     }
 
     public static LegMovementKinematics.Tuning createTuningSnapshot() {
@@ -189,7 +205,9 @@ public final class LegMovementConfig {
                 strideAmplitude,
                 cycleSpeedMultiplier,
                 crouchStrideScale,
-                sprintStrideScale
+                sprintStrideScale,
+                enableInPlaceTurnStep,
+                turnStepThresholdDeg
         );
     }
 

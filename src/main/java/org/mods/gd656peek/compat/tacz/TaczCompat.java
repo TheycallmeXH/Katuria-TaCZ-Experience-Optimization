@@ -12,7 +12,7 @@ import net.minecraftforge.fml.loading.FMLEnvironment;
  * (TaCZ Tweaks, TaCZ Additions). Contains zero compile-time references to net.minecraft.client.*.
  */
 public final class TaczCompat {
-    private static boolean taczClientInit;
+    private static volatile boolean taczClientInit;
     private static boolean taczClientAvailable;
     private static Class<?> localPlayerClass;
     private static Method clientFromLocalPlayerMethod;
@@ -20,18 +20,20 @@ public final class TaczCompat {
     private static Method clientGetAimingProgressMethod;
     private static Method clientIsCrawlMethod;
 
-    private static boolean taczCommonInit;
+    private static volatile boolean taczCommonInit;
     private static boolean taczCommonAvailable;
     private static Method commonFromLivingMethod;
     private static Method commonGetDataHolderMethod;
     private static Field commonIsCrawlingField;
 
-    private static boolean taczTweaksInit;
+    private static volatile boolean taczTweaksInit;
     private static Method syncedSlideGetShouldSlideMethod;
     private static Method tiltGunIsActiveMethod;
 
-    private static boolean taczAdditionsInit;
+    private static volatile boolean taczAdditionsInit;
     private static Field gunTuckProgressField;
+    private static Method tuckTarget, tuckUpdate, syncedGet;
+    private static Object tuckEnabled, tuckDistance;
 
     private TaczCompat() {
     }
@@ -153,82 +155,111 @@ public final class TaczCompat {
         return getTaczAdditionsGunTuckProgress() > 0.25F;
     }
 
+    /** Refresh a stale hand pass with the addon's own collision test and synced settings. */
+    public static void refreshGunTuck(Player player) {
+        if (tuckUpdate == null) return;
+        try {
+            float target = 0;
+            if (Boolean.TRUE.equals(syncedGet.invoke(tuckEnabled))) {
+                float distance = ((Number) syncedGet.invoke(tuckDistance)).floatValue();
+                if (!(distance > 0) || !Float.isFinite(distance)) return;
+                target = (float) tuckTarget.invoke(null, player, 1F, distance);
+            }
+            if (Float.isFinite(target)) tuckUpdate.invoke(null, target, 0.05F);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            tuckUpdate = null;
+            com.mojang.logging.LogUtils.getLogger().warn("[KTEO] Gun tuck refresh unavailable", e);
+        }
+    }
+
     private static boolean ensureClientTacz() {
         if (taczClientInit) {
             return taczClientAvailable;
         }
-        taczClientInit = true;
-        if (!isClientDist() || !isModLoaded("tacz")) {
-            return false;
-        }
-        try {
-            localPlayerClass = Class.forName("net.minecraft.client.player.LocalPlayer");
-            Class<?> opClass = Class.forName("com.tacz.guns.api.client.gameplay.IClientPlayerGunOperator");
-            clientFromLocalPlayerMethod = opClass.getMethod("fromLocalPlayer", localPlayerClass);
-            clientIsAimMethod = opClass.getMethod("isAim");
-            try {
-                clientGetAimingProgressMethod = opClass.getMethod("getClientAimingProgress", float.class);
-            } catch (NoSuchMethodException ignored) {
-                clientGetAimingProgressMethod = null;
+        synchronized (TaczCompat.class) {
+            if (taczClientInit) {
+                return taczClientAvailable;
             }
-            try {
-                clientIsCrawlMethod = opClass.getMethod("isCrawl");
-            } catch (NoSuchMethodException ignored) {
-                clientIsCrawlMethod = null;
+            if (isClientDist() && isModLoaded("tacz")) {
+                try {
+                    localPlayerClass = Class.forName("net.minecraft.client.player.LocalPlayer");
+                    Class<?> opClass = Class.forName("com.tacz.guns.api.client.gameplay.IClientPlayerGunOperator");
+                    clientFromLocalPlayerMethod = opClass.getMethod("fromLocalPlayer", localPlayerClass);
+                    clientIsAimMethod = opClass.getMethod("isAim");
+                    try {
+                        clientGetAimingProgressMethod = opClass.getMethod("getClientAimingProgress", float.class);
+                    } catch (NoSuchMethodException ignored) {
+                        clientGetAimingProgressMethod = null;
+                    }
+                    try {
+                        clientIsCrawlMethod = opClass.getMethod("isCrawl");
+                    } catch (NoSuchMethodException ignored) {
+                        clientIsCrawlMethod = null;
+                    }
+                    taczClientAvailable = true;
+                } catch (ReflectiveOperationException ignored) {
+                    taczClientAvailable = false;
+                }
             }
-            taczClientAvailable = true;
-        } catch (ReflectiveOperationException ignored) {
-            taczClientAvailable = false;
+            taczClientInit = true;
+            return taczClientAvailable;
         }
-        return taczClientAvailable;
     }
 
     private static boolean ensureCommonTacz() {
         if (taczCommonInit) {
             return taczCommonAvailable;
         }
-        taczCommonInit = true;
-        if (!isModLoaded("tacz")) {
-            return false;
+        synchronized (TaczCompat.class) {
+            if (taczCommonInit) {
+                return taczCommonAvailable;
+            }
+            if (isModLoaded("tacz")) {
+                try {
+                    Class<?> opClass = Class.forName("com.tacz.guns.api.entity.IGunOperator");
+                    Class<?> holderClass = Class.forName("com.tacz.guns.entity.shooter.ShooterDataHolder");
+                    commonFromLivingMethod = opClass.getMethod("fromLivingEntity", LivingEntity.class);
+                    commonGetDataHolderMethod = opClass.getMethod("getDataHolder");
+                    commonIsCrawlingField = holderClass.getField("isCrawling");
+                    taczCommonAvailable = true;
+                } catch (ReflectiveOperationException ignored) {
+                    taczCommonAvailable = false;
+                }
+            }
+            taczCommonInit = true;
+            return taczCommonAvailable;
         }
-        try {
-            Class<?> opClass = Class.forName("com.tacz.guns.api.entity.IGunOperator");
-            Class<?> holderClass = Class.forName("com.tacz.guns.entity.shooter.ShooterDataHolder");
-            commonFromLivingMethod = opClass.getMethod("fromLivingEntity", LivingEntity.class);
-            commonGetDataHolderMethod = opClass.getMethod("getDataHolder");
-            commonIsCrawlingField = holderClass.getField("isCrawling");
-            taczCommonAvailable = true;
-        } catch (ReflectiveOperationException ignored) {
-            taczCommonAvailable = false;
-        }
-        return taczCommonAvailable;
     }
 
     private static void ensureTaczTweaks() {
         if (taczTweaksInit) {
             return;
         }
-        taczTweaksInit = true;
-        if (!isClientDist() || !isModLoaded("tacztweaks")) {
-            return;
-        }
-        try {
-            if (localPlayerClass == null) {
-                localPlayerClass = Class.forName("net.minecraft.client.player.LocalPlayer");
+        synchronized (TaczCompat.class) {
+            if (taczTweaksInit) {
+                return;
             }
-            Class<?> slideClass = Class.forName("me.muksc.tacztweaks.feature.synced_slide.SyncedSlide");
-            syncedSlideGetShouldSlideMethod = slideClass.getMethod("getShouldSlide", localPlayerClass);
-        } catch (ReflectiveOperationException ignored) {
-            syncedSlideGetShouldSlideMethod = null;
-        }
-        try {
-            if (localPlayerClass == null) {
-                localPlayerClass = Class.forName("net.minecraft.client.player.LocalPlayer");
+            if (isClientDist() && isModLoaded("tacztweaks")) {
+                try {
+                    if (localPlayerClass == null) {
+                        localPlayerClass = Class.forName("net.minecraft.client.player.LocalPlayer");
+                    }
+                    Class<?> slideClass = Class.forName("me.muksc.tacztweaks.feature.synced_slide.SyncedSlide");
+                    syncedSlideGetShouldSlideMethod = slideClass.getMethod("getShouldSlide", localPlayerClass);
+                } catch (ReflectiveOperationException ignored) {
+                    syncedSlideGetShouldSlideMethod = null;
+                }
+                try {
+                    if (localPlayerClass == null) {
+                        localPlayerClass = Class.forName("net.minecraft.client.player.LocalPlayer");
+                    }
+                    Class<?> tiltClass = Class.forName("me.muksc.tacztweaks.client.input.TiltGunKey");
+                    tiltGunIsActiveMethod = tiltClass.getMethod("isActive", localPlayerClass);
+                } catch (ReflectiveOperationException ignored) {
+                    tiltGunIsActiveMethod = null;
+                }
             }
-            Class<?> tiltClass = Class.forName("me.muksc.tacztweaks.client.input.TiltGunKey");
-            tiltGunIsActiveMethod = tiltClass.getMethod("isActive", localPlayerClass);
-        } catch (ReflectiveOperationException ignored) {
-            tiltGunIsActiveMethod = null;
+            taczTweaksInit = true;
         }
     }
 
@@ -236,15 +267,27 @@ public final class TaczCompat {
         if (taczAdditionsInit) {
             return;
         }
-        taczAdditionsInit = true;
-        if (!isClientDist() || !isModLoaded("taczadditions")) {
-            return;
-        }
-        try {
-            Class<?> tuckClass = Class.forName("com.raiiiden.taczadditions.client.GunTuckHandler");
-            gunTuckProgressField = tuckClass.getField("tuckProgress");
-        } catch (ReflectiveOperationException ignored) {
-            gunTuckProgressField = null;
+        synchronized (TaczCompat.class) {
+            if (taczAdditionsInit) {
+                return;
+            }
+            if (isClientDist() && isModLoaded("taczadditions")) {
+                try {
+                    Class<?> tuckClass = Class.forName("com.raiiiden.taczadditions.client.GunTuckHandler");
+                    gunTuckProgressField = tuckClass.getField("tuckProgress");
+                    Object common = Class.forName("com.raiiiden.taczadditions.config.TacZAdditionsConfig")
+                            .getField("COMMON").get(null);
+                    tuckEnabled = common.getClass().getField("enableGunTuck").get(common);
+                    tuckDistance = common.getClass().getField("tuckDistance").get(common);
+                    syncedGet = tuckEnabled.getClass().getMethod("get");
+                    tuckTarget = tuckClass.getMethod("calculateTarget", LivingEntity.class, float.class, float.class);
+                    tuckUpdate = tuckClass.getMethod("update", float.class, float.class);
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+                    // Older versions may only expose the progress field.
+                    tuckUpdate = null;
+                }
+            }
+            taczAdditionsInit = true;
         }
     }
 

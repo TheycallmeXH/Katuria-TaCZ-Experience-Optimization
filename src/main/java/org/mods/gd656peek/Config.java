@@ -204,7 +204,7 @@ public final class Config {
     }
 
     @SubscribeEvent
-    static void onLoad(ModConfigEvent event) {
+    static void onLoad(ModConfigEvent.Loading event) {
         if (event.getConfig().getSpec() == SPEC) {
             bake();
         }
@@ -381,14 +381,15 @@ public final class Config {
         return peekInputMode == PeekInputMode.TOGGLE;
     }
 
-    public static PeekDynamics.Params buildDynamicsParams(float serverMinDurationSeconds) {
+    public static PeekDynamics.Params buildDynamicsParams(float serverMinDurationSeconds, float weightScale) {
         return new PeekDynamics.Params(
             (float) peekInDurationSeconds,
             (float) peekOutDurationSeconds,
             (float) peekSwitchDurationMultiplier,
             Math.max(0.0F, serverMinDurationSeconds),
             (float) velocityCarryOver,
-            (float) curveExponent
+            (float) curveExponent,
+            weightScale
         );
     }
 

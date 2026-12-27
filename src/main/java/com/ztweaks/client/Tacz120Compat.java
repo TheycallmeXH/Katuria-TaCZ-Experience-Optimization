@@ -25,6 +25,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * TACZ 1.2.0 新增改装功能兼容层：
@@ -56,6 +57,23 @@ public final class Tacz120Compat {
 
     public static boolean isAvailable() {
         return AVAILABLE;
+    }
+
+    /** 枪包更新或索引加载失败后，旧预设仍可能引用已失效的配件。 */
+    @Nullable
+    static ResourceLocation presetAttachment(String raw, AttachmentType slot) {
+        return presetAttachment(raw, slot, id -> TimelessAPI.getCommonAttachmentIndex(id)
+                .map(CommonAttachmentIndex::getType).orElse(null));
+    }
+
+    @Nullable
+    static ResourceLocation presetAttachment(String raw, AttachmentType slot,
+                                             Function<ResourceLocation, AttachmentType> lookup) {
+        if (raw == null || raw.isBlank() || slot == null || slot == AttachmentType.NONE) {
+            return null;
+        }
+        ResourceLocation id = ResourceLocation.tryParse(raw);
+        return id != null && lookup.apply(id) == slot ? id : null;
     }
 
     /** 一个槽位适配器（增高架）选项；{@code id == null} 表示「无 / 直接安装」。 */

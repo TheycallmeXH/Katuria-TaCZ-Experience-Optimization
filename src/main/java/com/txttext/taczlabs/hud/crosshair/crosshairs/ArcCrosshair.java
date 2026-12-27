@@ -9,7 +9,7 @@ import java.util.List;
 public class ArcCrosshair extends AbstractCrosshair {
     @Override
     public float getMinRadius() {
-        return HudConfig.arcCrosshairLength.get();
+        return 2.0f;
     }
 
     @Override

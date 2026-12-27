@@ -2,6 +2,9 @@ package com.ztweaks.client;
 
 import com.ztweaks.config.ZtConfig;
 import org.junit.jupiter.api.Test;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL14;
+import org.lwjgl.opengl.GL30;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -174,5 +177,51 @@ class ScreenBlurFadeTest {
         assertEquals(0.75f + 0.8f * 0.65f, ScreenBlur.computeWorldRadiusScale(0.8f, 1.0f), 1e-5f);
         assertEquals(1.0f, ScreenBlur.computeWorldCompositeAlpha(1.0f), 1e-5f);
         assertEquals(0.85f + 0.8f * 0.75f, ScreenBlur.computePanelRadiusScale(0.8f, 1.0f), 1e-5f);
+    }
+
+    @Test
+    void shaderDepthMaskCutoffSeparatesHandFromWorldInOrtho01() {
+        // Oculus/Iris HandRenderer scales hand NDC Z by 0.125 -> window depth in [0.4375, 0.5625]
+        float maxHandWindowDepth = 0.5f + 0.5f * 0.125f;
+        assertTrue(ScreenBlur.SHADER_HAND_DEPTH_CUTOFF > maxHandWindowDepth,
+                "Depth cutoff must exceed Oculus hand max window depth 0.5625");
+        assertTrue(ScreenBlur.SHADER_HAND_DEPTH_CUTOFF < 0.58f,
+                "Depth cutoff must stay below nearby world geometry depth");
+
+        // ORTHO_01 maps z_ndc = -z, z_win = 0.5 - 0.5 * z
+        float quadZ = ScreenBlur.depthMaskQuadZ(ScreenBlur.SHADER_HAND_DEPTH_CUTOFF);
+        float projectedWinZ = 0.5f - 0.5f * quadZ;
+        assertEquals(ScreenBlur.SHADER_HAND_DEPTH_CUTOFF, projectedWinZ, 1e-6f);
+        assertEquals(1.0f, ScreenBlur.depthMaskQuadZ(0.0f), 1e-6f);
+        assertEquals(0.0f, ScreenBlur.depthMaskQuadZ(0.5f), 1e-6f);
+        assertEquals(-1.0f, ScreenBlur.depthMaskQuadZ(1.0f), 1e-6f);
+    }
+
+    @Test
+    void depthFormatHelpersMatchOpenGlBlitRequirements() {
+        // Combined depth-stencil formats
+        assertEquals(GL30.GL_DEPTH_STENCIL, ScreenBlur.depthFormatForInternal(GL30.GL_DEPTH24_STENCIL8));
+        assertEquals(GL30.GL_UNSIGNED_INT_24_8, ScreenBlur.depthTypeForInternal(GL30.GL_DEPTH24_STENCIL8));
+        assertEquals(GL30.GL_DEPTH_STENCIL_ATTACHMENT, ScreenBlur.depthAttachmentForInternal(GL30.GL_DEPTH24_STENCIL8));
+
+        assertEquals(GL30.GL_DEPTH_STENCIL, ScreenBlur.depthFormatForInternal(GL30.GL_DEPTH32F_STENCIL8));
+        assertEquals(GL30.GL_FLOAT_32_UNSIGNED_INT_24_8_REV, ScreenBlur.depthTypeForInternal(GL30.GL_DEPTH32F_STENCIL8));
+        assertEquals(GL30.GL_DEPTH_STENCIL_ATTACHMENT, ScreenBlur.depthAttachmentForInternal(GL30.GL_DEPTH32F_STENCIL8));
+
+        // Pure depth formats
+        assertEquals(GL11.GL_DEPTH_COMPONENT, ScreenBlur.depthFormatForInternal(GL14.GL_DEPTH_COMPONENT24));
+        assertEquals(GL11.GL_UNSIGNED_INT, ScreenBlur.depthTypeForInternal(GL14.GL_DEPTH_COMPONENT24));
+        assertEquals(GL30.GL_DEPTH_ATTACHMENT, ScreenBlur.depthAttachmentForInternal(GL14.GL_DEPTH_COMPONENT24));
+
+        assertEquals(GL11.GL_DEPTH_COMPONENT, ScreenBlur.depthFormatForInternal(GL30.GL_DEPTH_COMPONENT32F));
+        assertEquals(GL11.GL_FLOAT, ScreenBlur.depthTypeForInternal(GL30.GL_DEPTH_COMPONENT32F));
+        assertEquals(GL30.GL_DEPTH_ATTACHMENT, ScreenBlur.depthAttachmentForInternal(GL30.GL_DEPTH_COMPONENT32F));
+
+        assertEquals(GL11.GL_UNSIGNED_SHORT, ScreenBlur.depthTypeForInternal(GL14.GL_DEPTH_COMPONENT16));
+    }
+
+    @Test
+    void shaderPackProbeReturnsFalseSafelyWithoutIrisOnClasspath() {
+        assertFalse(ScreenBlur.isShaderPackActive());
     }
 }

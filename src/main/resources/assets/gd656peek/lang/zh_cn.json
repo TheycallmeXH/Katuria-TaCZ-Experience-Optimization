@@ -151,6 +151,8 @@
   "gd656peek.config.proneOffsetMultiplier": "趴下侧移倍率",
   "gd656peek.config.proneOffsetMultiplier.tooltip": "陆地趴下时实体横向位移的倍率（设为 0 则趴下纯滚转歪头不移身）。",
   "gd656peek.config.peekDurationSeconds": "服务端侧头最小时长（秒）",
+  "gd656peek.config.peekWeightStrength": "枪重对探头速度的影响",
+  "gd656peek.config.peekWeightStrength.tooltip": "0 关闭，1 默认，2 加强。含配件重量以 3.5 为基准，重枪探出和换向更慢，轻枪更快。保留服务端最小时长，不影响松键回正。",
   "gd656peek.config.peekDurationSeconds.tooltip": "限制客户端侧头动画的最短允许时长，防止联机瞬移鬼畜。",
   "gd656peek.config.peekIntervalSeconds": "侧头按键冷却（秒）",
   "gd656peek.config.peekIntervalSeconds.tooltip": "连续同侧反复探头的最小冷却间隔（0 为无冷却）。",

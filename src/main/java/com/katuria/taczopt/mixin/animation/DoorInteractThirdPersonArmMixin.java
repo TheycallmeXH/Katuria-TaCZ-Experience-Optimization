@@ -1,5 +1,6 @@
 package com.katuria.taczopt.mixin.animation;
 
+import com.katuria.taczopt.animation.door.DoorAnimationConfig;
 import com.katuria.taczopt.animation.door.DoorInteractionClientRuntime;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.model.EntityModel;
@@ -7,6 +8,7 @@ import net.minecraft.client.model.PlayerModel;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -51,6 +53,9 @@ public abstract class DoorInteractThirdPersonArmMixin {
             int packedLight,
             CallbackInfo ci
     ) {
+        if (!(entity instanceof Player) || !DoorAnimationConfig.enabled) {
+            return;
+        }
         EntityModel<?> model = ((LivingEntityRenderer<?, ?>) (Object) this).getModel();
         DoorInteractionClientRuntime.ArmPoseSnapshot saved = null;
         if (model instanceof PlayerModel<?> playerModel) {
@@ -77,6 +82,9 @@ public abstract class DoorInteractThirdPersonArmMixin {
             int packedLight,
             CallbackInfo ci
     ) {
+        if (!(entity instanceof Player) || !DoorAnimationConfig.enabled) {
+            return;
+        }
         Deque<Optional<DoorInteractionClientRuntime.ArmPoseSnapshot>> stack = kteo$savedArmStack.get();
         if (stack.isEmpty()) {
             return;

@@ -16,11 +16,25 @@ public final class LegMotionLibrary {
 
     private static final double MIN_DURATION = 0.2;
 
+    public static final double CROUCH_IDLE_CYCLE_SECONDS = 3.6;
+
     private static final MotionClip GUN_IDLE = clip(1.0,
             kf(0.3, 0.0, -3.0, -5.0, 0.0, -2.0, -0.4, 0.0, 1.6, 10.0, 0.0, 2.0),
             kf(0.3, 0.0, -3.0, -5.0, 0.0, -2.0, -0.4, 0.0, 1.6, 10.0, 0.0, 2.0),
             kf(0.3, 0.0, -3.0, -5.0, 0.0, -2.0, -0.4, 0.0, 1.6, 10.0, 0.0, 2.0),
             kf(0.3, 0.0, -3.0, -5.0, 0.0, -2.0, -0.4, 0.0, 1.6, 10.0, 0.0, 2.0)
+    );
+
+    /**
+     * Tactical crouched combat stance with subtle breathing weight shift.
+     * Both feet stay grounded at y ≈ 23.95 px relative to vanilla's crouch hip pivot (y = 12.2, z = 4.0):
+     * lead left foot planted forward under the weapon, rear right brace foot angled back with outward toe splay.
+     */
+    private static final MotionClip CROUCH_IDLE = clip(CROUCH_IDLE_CYCLE_SECONDS,
+            kf(0.48, 0.40, -2.65, -19.0, -9.0, -4.2, -0.56, 0.85, 0.55, 25.0, 14.0, 4.2),
+            kf(0.52, 0.55, -2.75, -21.0, -9.5, -4.6, -0.60, 1.00, 0.60, 27.0, 14.5, 4.6),
+            kf(0.48, 0.40, -2.65, -19.0, -9.0, -4.2, -0.56, 0.85, 0.55, 25.0, 14.0, 4.2),
+            kf(0.44, 0.30, -2.55, -17.5, -8.5, -3.9, -0.52, 0.72, 0.50, 23.2, 13.5, 3.9)
     );
 
     private static final MotionClip WALK_FORWARD = clip(1.0,
@@ -182,6 +196,13 @@ public final class LegMotionLibrary {
         double sideBlend = smoothstep(Math.min(1.0, (absAngle - 45.0) / 45.0));
         double walkDur = durationForAngle(relativeAngleDeg, continuousDiagonalBlending) * 0.78;
         return Math.max(MIN_DURATION, SPRINT_FORWARD_RIGHT.duration + (walkDur - SPRINT_FORWARD_RIGHT.duration) * sideBlend);
+    }
+
+    /**
+     * Samples the tactical crouched combat idle stance with subtle breathing cycle into {@code out}.
+     */
+    public static void sampleCrouchIdleInto(double phase, LegPose out) {
+        sampleClipInto(CROUCH_IDLE, phase, out);
     }
 
     /**

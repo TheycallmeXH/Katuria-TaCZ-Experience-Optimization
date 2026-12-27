@@ -6,8 +6,10 @@ import com.github.exopandora.shouldersurfing.api.client.IShoulderSurfingCamera;
 import com.github.exopandora.shouldersurfing.api.client.Perspective;
 import com.github.exopandora.shouldersurfing.api.client.ShoulderSurfing;
 import com.github.exopandora.shouldersurfing.api.client.event.ComputeTargetCameraOffsetEvent;
+import com.github.exopandora.shouldersurfing.api.client.event.ComputeTemporaryFirstPersonStateEvent;
 import com.github.exopandora.shouldersurfing.api.client.event.PerspectiveChangedEvent;
 import com.github.exopandora.shouldersurfing.api.client.event.TickEvent;
+import com.ztweaks.client.ZtRefitTakeover;
 import com.github.exopandora.shouldersurfing.api.config.ICameraConfig;
 import com.github.exopandora.shouldersurfing.api.config.IClientConfig;
 import com.github.exopandora.shouldersurfing.api.event.IEventBus;
@@ -47,6 +49,7 @@ public final class Gd656ShoulderSurfingPlugin implements IShoulderSurfingPlugin 
     @Override
     public void register(IEventBus bus) {
         bus.register(this::onComputeTargetCameraOffset);
+        bus.register(this::onComputeTemporaryFirstPerson);
         bus.register(this::onPerspectiveChanged);
         bus.register(this::onShoulderTick);
     }
@@ -75,11 +78,21 @@ public final class Gd656ShoulderSurfingPlugin implements IShoulderSurfingPlugin 
         }
     }
 
+    private void onComputeTemporaryFirstPerson(ComputeTemporaryFirstPersonStateEvent event) {
+        if (ZtRefitTakeover.isPerspectiveOverrideActive()) {
+            event.setResult(true);
+        }
+    }
+
     private void onPerspectiveChanged(PerspectiveChangedEvent event) {
         Perspective next = event.getPerspective();
         Perspective previous = this.lastPerspective;
         this.lastPerspective = next;
         this.hasPendingDecoupledCameraSync = false;
+
+        if (ZtRefitTakeover.isSwitchingPerspective()) {
+            return;
+        }
 
         if (!Config.shoulderSurfingAimPointSync) {
             return;

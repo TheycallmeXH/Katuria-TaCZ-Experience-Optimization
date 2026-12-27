@@ -201,7 +201,7 @@ public final class VirtualAssembly {
                         if (want == null) {
                             iGun.unloadAttachment(clone, slotType);
                         } else {
-                            ResourceLocation id = ResourceLocation.tryParse(want);
+                            ResourceLocation id = Tacz120Compat.presetAttachment(want, slotType);
                             if (id != null) {
                                 ItemStack att = AttachmentItemBuilder.create().setId(id).build();
                                 if (iGun.allowAttachment(clone, att)) {

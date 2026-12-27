@@ -68,6 +68,7 @@ mixin {
     config "kteo-animation.mixins.json"
     config "kteo-compat.mixins.json"
     config "kteo-recoil.mixins.json"
+    config "kteo-muzzle.mixins.json"
 }
 
 sourceSets.main.resources { srcDir 'src/generated/resources' }
@@ -107,13 +108,12 @@ dependencies {
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
 
     def localTaczJar = file("libs/tacz-${minecraft_version}-${tacz_version}.jar")
-    if (localTaczJar.exists()) {
-        compileOnly fg.deobf("local:tacz-${minecraft_version}:${tacz_version}")
-        runtimeOnly fg.deobf("local:tacz-${minecraft_version}:${tacz_version}")
-    } else {
-        compileOnly fg.deobf("curse.maven:timeless-and-classics-zero-1028108:7745481")
-        runtimeOnly fg.deobf("curse.maven:timeless-and-classics-zero-1028108:7745481")
-    }
+    def taczDependency = localTaczJar.exists()
+            ? "local:tacz-${minecraft_version}:${tacz_version}"
+            : "curse.maven:timeless-and-classics-zero-1028108:7745481"
+    compileOnly fg.deobf(taczDependency)
+    runtimeOnly fg.deobf(taczDependency)
+    testCompileOnly fg.deobf(taczDependency)
 
     def localPlayerAnimJar = file("libs/player-animation-lib-forge-1.0.2-rc1+1.20.jar")
     if (localPlayerAnimJar.exists()) {
@@ -185,7 +185,7 @@ tasks.named('jar', Jar).configure {
                 "Implementation-Version"  : project.jar.archiveVersion,
                 "Implementation-Vendor"   : mod_authors,
                 "Implementation-Timestamp": new Date().format("yyyy-MM-dd'T'HH:mm:ssZ"),
-                "MixinConfigs"            : "kteo-peek.mixins.json,kteo-labs.mixins.json,kteo-ztweaks.mixins.json,kteo-animation.mixins.json,kteo-compat.mixins.json,kteo-recoil.mixins.json"
+                "MixinConfigs"            : "kteo-peek.mixins.json,kteo-labs.mixins.json,kteo-ztweaks.mixins.json,kteo-animation.mixins.json,kteo-compat.mixins.json,kteo-recoil.mixins.json,kteo-muzzle.mixins.json"
         ])
     }
 

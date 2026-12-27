@@ -178,14 +178,8 @@ public final class PeekNetworking {
         }
     }
 
-    private static final class ServerConfigPacket {
-        private final ServerConfig.Snapshot snapshot;
-
-        private ServerConfigPacket(ServerConfig.Snapshot snapshot) {
-            this.snapshot = snapshot;
-        }
-
-        private static ServerConfigPacket decode(FriendlyByteBuf buffer) {
+    record ServerConfigPacket(ServerConfig.Snapshot snapshot) {
+        static ServerConfigPacket decode(FriendlyByteBuf buffer) {
             float lateralOffset = buffer.readFloat();
             boolean keepFeetStationary = buffer.readBoolean();
             float crouchMult = buffer.readFloat();
@@ -212,6 +206,8 @@ public final class PeekNetworking {
             boolean cornerBraceRequireCover = buffer.readBoolean();
             float cornerBracePitchMult = buffer.readFloat();
             float cornerBraceYawMult = buffer.readFloat();
+            // Original protocol 9 servers do not apply a weapon multiplier.
+            float weightStrength = buffer.isReadable() ? buffer.readFloat() : 0.0F;
 
             return new ServerConfigPacket(
                 new ServerConfig.Snapshot(
@@ -220,6 +216,7 @@ public final class PeekNetworking {
                     crouchMult,
                     proneMult,
                     duration,
+                    weightStrength,
                     interval,
                     bypassSwitchCooldown,
                     keyPeekEnabled,
@@ -241,7 +238,7 @@ public final class PeekNetworking {
             );
         }
 
-        private void encode(FriendlyByteBuf buffer) {
+        void encode(FriendlyByteBuf buffer) {
             buffer.writeFloat(this.snapshot.playerLateralOffset);
             buffer.writeBoolean(this.snapshot.keepFeetStationary);
             buffer.writeFloat(this.snapshot.crouchOffsetMultiplier);
@@ -264,6 +261,7 @@ public final class PeekNetworking {
             buffer.writeBoolean(this.snapshot.cornerBraceRequireCover);
             buffer.writeFloat(this.snapshot.cornerBracePitchRecoilMultiplier);
             buffer.writeFloat(this.snapshot.cornerBraceYawRecoilMultiplier);
+            buffer.writeFloat(this.snapshot.peekWeightStrength);
         }
     }
 }

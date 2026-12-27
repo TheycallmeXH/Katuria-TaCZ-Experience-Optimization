@@ -94,6 +94,7 @@ public final class ParCoolCompat {
     // Legacy v3 client animation fallback
     private static Method v3AnimationGetMethod;
     private static Method v3AnimationHasAnimatorMethod;
+    private static Field v3AnimatorField;
 
     private ParCoolCompat() {
     }
@@ -190,6 +191,45 @@ public final class ParCoolCompat {
 
     public static boolean isChargeJumpActionName(String simpleName) {
         return "ChargeJump".equals(simpleName);
+    }
+
+    public static AnimationKind classifyLegacyAnimator(String name) {
+        if (name == null || name.isEmpty()) {
+            return AnimationKind.NONE;
+        }
+        return switch (name) {
+            case "FastRunningAnimator" -> AnimationKind.FAST_RUN;
+            case "JumpChargingAnimator" -> AnimationKind.JUMP_CHARGING;
+            case "CrawlAnimator" -> AnimationKind.CRAWL;
+            // ChargeJumpAnimator is the actual jump, not its crouching wind-up.
+            default -> AnimationKind.BLOCKING_PARKOUR;
+        };
+    }
+
+    private static AnimationKind legacyAnimation(Player player, Snapshot snapshot) {
+        try {
+            Object animation = v3AnimationGetMethod.invoke(null, player);
+            if (animation == null) {
+                return AnimationKind.NONE;
+            }
+            if (v3AnimatorField != null) {
+                Object animator = v3AnimatorField.get(animation);
+                return animator == null ? AnimationKind.NONE : classifyLegacyAnimator(animator.getClass().getSimpleName());
+            }
+            if (Boolean.TRUE.equals(v3AnimationHasAnimatorMethod.invoke(animation))) {
+                if (snapshot.fastRunning) return AnimationKind.FAST_RUN;
+                if (snapshot.crawling) return AnimationKind.CRAWL;
+                if (player.isCrouching()) return AnimationKind.JUMP_CHARGING;
+                return AnimationKind.BLOCKING_PARKOUR;
+            }
+        } catch (ReflectiveOperationException ignored) {
+        }
+        return AnimationKind.NONE;
+    }
+
+    public static boolean hasLegacySprintLean(Player player, Snapshot snapshot) {
+        return snapshot.fastRunning && isClientDist() && ensureClientAnimInitialized()
+                && !clientAnimV4Available && legacyAnimation(player, snapshot) == AnimationKind.FAST_RUN;
     }
 
     /**
@@ -331,24 +371,15 @@ public final class ParCoolCompat {
         return hasBlockingParkourAnimation(player);
     }
 
-    private static boolean hasBlockingParkourAnimation(Player player, Snapshot snapshot) {
-        if (!isClientDist() || !ensureClientAnimInitialized()) {
+    public static boolean hasBlockingParkourAnimation(Player player, Snapshot snapshot) {
+        if (player == null || !isClientDist() || !ensureClientAnimInitialized()) {
             return false;
         }
+        Snapshot resolved = snapshot == null ? inspect(player) : snapshot;
         if (clientAnimV4Available) {
-            return inspectV4AnimatorState(player, snapshot, false);
+            return inspectV4AnimatorState(player, resolved, false);
         }
-        // Legacy ParCool 3.x fallback
-        if (v3AnimationGetMethod != null && v3AnimationHasAnimatorMethod != null) {
-            try {
-                Object anim = v3AnimationGetMethod.invoke(null, player);
-                if (anim != null && Boolean.TRUE.equals(v3AnimationHasAnimatorMethod.invoke(anim))) {
-                    return !snapshot.fastRunning && !snapshot.crawling && !snapshot.chargeJumping && !player.isCrouching();
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return false;
+        return isBlockingKindForParkour(legacyAnimation(player, resolved));
     }
 
     /**
@@ -370,16 +401,7 @@ public final class ParCoolCompat {
         if (clientAnimV4Available) {
             return inspectV4AnimatorState(player, snapshot, true);
         }
-        if (v3AnimationGetMethod != null && v3AnimationHasAnimatorMethod != null) {
-            try {
-                Object anim = v3AnimationGetMethod.invoke(null, player);
-                if (anim != null && Boolean.TRUE.equals(v3AnimationHasAnimatorMethod.invoke(anim))) {
-                    return !snapshot.fastRunning && !snapshot.chargeJumping && !player.isCrouching();
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return false;
+        return isFullBodyOverrideKind(legacyAnimation(player, snapshot));
     }
 
     /**
@@ -585,6 +607,14 @@ public final class ParCoolCompat {
                 Class<?> animClass = Class.forName("com.alrex.parcool.common.capability.Animation");
                 v3AnimationGetMethod = animClass.getMethod("get", Player.class);
                 v3AnimationHasAnimatorMethod = animClass.getMethod("hasAnimator");
+                try {
+                    Field animator = animClass.getDeclaredField("animator");
+                    if (animator.trySetAccessible()) {
+                        v3AnimatorField = animator;
+                    }
+                } catch (NoSuchFieldException | SecurityException ignored) {
+                    // Older releases without this field use the action snapshot.
+                }
             } catch (Throwable ignored) {
                 v3AnimationGetMethod = null;
                 v3AnimationHasAnimatorMethod = null;

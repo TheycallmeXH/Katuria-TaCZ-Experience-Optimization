@@ -2,6 +2,7 @@ package com.katuria.taczopt.animation.legs;
 
 import com.katuria.taczopt.KaturiaTaczOptMod;
 import com.katuria.taczopt.animation.brake.RunBrakeController;
+import com.katuria.taczopt.animation.brake.RunBrakeConfig;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
@@ -18,6 +19,7 @@ import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
+import org.joml.Matrix3f;
 
 /**
  * Client-side runtime controller for 8-Way Tactical Leg Movement Animation (unified with
@@ -41,12 +43,7 @@ import net.minecraftforge.fml.common.Mod;
 @Mod.EventBusSubscriber(modid = KaturiaTaczOptMod.MOD_ID, value = Dist.CLIENT)
 public final class LegMovementController {
     private static final float DEG_TO_RAD = (float) (Math.PI / 180.0);
-    private static final float LEFT_LEG_BASE_X = 1.9F;
-    private static final float RIGHT_LEG_BASE_X = -1.9F;
-    private static final float STANDING_LEG_BASE_Y = 12.0F;
-    private static final float STANDING_LEG_BASE_Z = 0.0F;
-    private static final float CROUCH_LEG_BASE_Y = 12.2F;
-    private static final float CROUCH_LEG_BASE_Z = 4.0F;
+    private static final Matrix3f TORSO_ROTATION = new Matrix3f();
 
     private static final Int2ObjectOpenHashMap<LegMovementKinematics.PlayerLegState> STATES =
             new Int2ObjectOpenHashMap<>();
@@ -142,7 +139,7 @@ public final class LegMovementController {
         if (player == null || model == null || LegMovementCompat.isLegacyTaaLoaded()) {
             return;
         }
-        if (!LegMovementConfig.enabled && !com.katuria.taczopt.animation.brake.RunBrakeConfig.enabled) {
+        if (!LegMovementConfig.enabled && !RunBrakeConfig.enabled) {
             return;
         }
         if (player.isSpectator() || !player.isAlive()) {
@@ -157,14 +154,18 @@ public final class LegMovementController {
                 && mc.options.getCameraType().isFirstPerson()
                 && mc.screen == null;
 
-        LegMovementKinematics.PlayerLegState state = getOrCreateState(player);
+        LegMovementKinematics.PlayerLegState state = null;
         float legWeight = 0.0F;
         if (LegMovementConfig.enabled && (!isFirstPersonBodyPass || LegMovementConfig.enableInFirstPersonBody)) {
+            state = getOrCreateState(player);
             LegMovementConfig.syncInto(SCRATCH_TUNING);
             LegMovementCompat.captureContext(player, SCRATCH_CONTEXT);
 
             float partialTick = mc.getFrameTime();
-            float renderBodyYaw = Mth.rotLerp(partialTick, player.yBodyRotO, player.yBodyRot);
+            // A crawling torso can turn into the movement vector even when the player strafes.
+            float renderBodyYaw = SCRATCH_CONTEXT.proneOrCrawling
+                    ? Mth.rotLerp(partialTick, player.yHeadRotO, player.yHeadRot)
+                    : Mth.rotLerp(partialTick, player.yBodyRotO, player.yBodyRot);
             double dtSeconds = state.computeRenderDeltaSeconds(System.nanoTime(), mc.isPaused());
 
             LegMovementKinematics.updateRenderFrame(
@@ -175,6 +176,12 @@ public final class LegMovementController {
                     dtSeconds
             );
             legWeight = (float) state.activeWeight();
+            if (SCRATCH_CONTEXT.proneOrCrawling) {
+                if (state.proneWeight() > 0) {
+                    applyPose(model, state.smoothedPose(), (float) state.proneWeight(), true);
+                }
+                return;
+            }
         }
 
         // Evaluate tactical running brake override in the exact same setupAnim pass
@@ -191,36 +198,42 @@ public final class LegMovementController {
         }
 
         // Blend 8-way leg pose with running brake pose seamlessly and keep legState synced for exit handoff
-        if (brakeWeight >= 0.999F) {
+        if (legWeight <= 1.0E-4F) {
+            SCRATCH_COMBINED_LEGS.copyFrom(SCRATCH_BRAKE_LEGS);
+            if (state != null) {
+                state.clearTurnStepState(true);
+            }
+        } else if (brakeWeight >= 0.999F) {
             SCRATCH_COMBINED_LEGS.copyFrom(SCRATCH_BRAKE_LEGS);
             state.adoptExternalPose(SCRATCH_BRAKE_LEGS);
         } else if (brakeWeight > 1.0E-4F) {
-            if (legWeight > 1.0E-4F) {
-                SCRATCH_COMBINED_LEGS.setLerp(state.smoothedPose(), SCRATCH_BRAKE_LEGS, brakeWeight);
-                state.adoptExternalPose(SCRATCH_COMBINED_LEGS);
-            } else {
-                SCRATCH_COMBINED_LEGS.copyFrom(SCRATCH_BRAKE_LEGS);
-            }
+            SCRATCH_COMBINED_LEGS.setLerp(state.smoothedPose(), SCRATCH_BRAKE_LEGS, brakeWeight);
+            state.adoptExternalPose(SCRATCH_COMBINED_LEGS);
         } else {
             SCRATCH_COMBINED_LEGS.copyFrom(state.smoothedPose());
         }
 
-        // Clear any residual player-animation-lib knee bend on ALL FOUR lower-body parts
-        LegMovementCompat.clearAllLegBends(model);
+        boolean torsoCrouching = legWeight > 1.0E-4F && (model.crouching || SCRATCH_CONTEXT.crouching);
+        applyPose(model, SCRATCH_COMBINED_LEGS, finalWeight, torsoCrouching);
+    }
 
-        // Smoothly interpolate crouch hip pivot using continuous crouchBlend (no abrupt 4px snap on Shift)
-        float crouchPivotBlend = brakeWeight > 0.1F
-                ? 0.0F
-                : (float) (model.crouching ? Math.max(state.crouchBlend(), 0.25) : state.crouchBlend());
-        float baseY = Mth.lerp(crouchPivotBlend, STANDING_LEG_BASE_Y, CROUCH_LEG_BASE_Y);
-        float baseZ = Mth.lerp(crouchPivotBlend, STANDING_LEG_BASE_Z, CROUCH_LEG_BASE_Z);
+    private static void applyPose(PlayerModel<?> model, LegPose pose, float finalWeight, boolean anchorToTorso) {
+        LegMovementCompat.clearAllLegBends(model);
+        if (pose != SCRATCH_COMBINED_LEGS) {
+            SCRATCH_COMBINED_LEGS.copyFrom(pose);
+        }
+        ModelPart body = model.body;
+        if (anchorToTorso) {
+            TORSO_ROTATION.rotationZYX(body.zRot, body.yRot, body.xRot);
+        }
+        SCRATCH_COMBINED_LEGS.placeAtHips(anchorToTorso, body.x, body.y, body.z, TORSO_ROTATION);
 
         blendLegPart(
                 model.leftLeg,
                 finalWeight,
-                LEFT_LEG_BASE_X + (float) SCRATCH_COMBINED_LEGS.lx,
-                baseY + (float) SCRATCH_COMBINED_LEGS.ly,
-                baseZ + (float) SCRATCH_COMBINED_LEGS.lz,
+                (float) SCRATCH_COMBINED_LEGS.lx,
+                (float) SCRATCH_COMBINED_LEGS.ly,
+                (float) SCRATCH_COMBINED_LEGS.lz,
                 (float) SCRATCH_COMBINED_LEGS.lRotX * DEG_TO_RAD,
                 (float) SCRATCH_COMBINED_LEGS.lRotY * DEG_TO_RAD,
                 (float) SCRATCH_COMBINED_LEGS.lRotZ * DEG_TO_RAD
@@ -229,9 +242,9 @@ public final class LegMovementController {
         blendLegPart(
                 model.rightLeg,
                 finalWeight,
-                RIGHT_LEG_BASE_X + (float) SCRATCH_COMBINED_LEGS.rx,
-                baseY + (float) SCRATCH_COMBINED_LEGS.ry,
-                baseZ + (float) SCRATCH_COMBINED_LEGS.rz,
+                (float) SCRATCH_COMBINED_LEGS.rx,
+                (float) SCRATCH_COMBINED_LEGS.ry,
+                (float) SCRATCH_COMBINED_LEGS.rz,
                 (float) SCRATCH_COMBINED_LEGS.rRotX * DEG_TO_RAD,
                 (float) SCRATCH_COMBINED_LEGS.rRotY * DEG_TO_RAD,
                 (float) SCRATCH_COMBINED_LEGS.rRotZ * DEG_TO_RAD

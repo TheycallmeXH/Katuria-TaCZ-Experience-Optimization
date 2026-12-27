@@ -1,0 +1,18 @@
+{
+  "required": false,
+  "minVersion": "0.8.5",
+  "package": "com.katuria.taczopt.mixin.muzzle",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "katuria_tacz_opt.refmap.json",
+  "mixins": [],
+  "client": [
+    "AttachmentRenderMuzzleMixin",
+    "BedrockAttachmentModelMuzzleMixin",
+    "BedrockGunModelMuzzleMixin",
+    "ExternalGunEffectsMuzzleMixin"
+  ],
+  "server": [],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

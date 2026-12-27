@@ -11,6 +11,21 @@ public final class PeekMath {
     private PeekMath() {
     }
 
+    public static Vec3 projectileOrigin(Vec3 origin, Vec3 eye, Vec3 eyeShift, Vec3 muzzleShift) {
+        Vec3 shift = eyeShift.lengthSqr() < muzzleShift.lengthSqr() ? eyeShift : muzzleShift;
+        double lengthSq = shift.lengthSqr();
+        if (!(lengthSq > 1.0E-6) || !Double.isFinite(lengthSq)) {
+            return origin;
+        }
+        // Only center-line launches. Leave custom off-axis muzzles and pre-shifted arrows alone.
+        Vec3 delta = origin.subtract(eye);
+        if (Math.abs(delta.y) > 0.45 || delta.horizontalDistanceSqr() > 0.81
+                || Math.abs(delta.dot(shift)) > 1.0E-5 * Math.sqrt(lengthSq)) {
+            return origin;
+        }
+        return origin.add(shift);
+    }
+
     public static Vec3 getForwardVector(float yaw) {
         double yawRad = Math.toRadians((double) yaw);
         return new Vec3(-Math.sin(yawRad), 0.0, Math.cos(yawRad));

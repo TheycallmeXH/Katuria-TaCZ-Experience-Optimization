@@ -2,6 +2,34 @@
 
 All notable changes to **Katuria's TacZ Experience Optimization (KTEO)** are documented in this file.
 
+## [1.0.12] - 2026-12-28
+
+Major gameplay feel, visual polish, shader compatibility, and stability update since `v1.0.0`.
+
+### Highlights & New Features
+- **Heated Glowing Muzzle on Sustained Fire (`muzzle_heat.toml`)**:
+  - Pure client-side incandescent red-to-orange muzzle glow driven by per-player, per-gun-instance shot tracking (`12 ms` dedup, bounded 128-entry LRU cache, per-class profiles + optional `gunOverrides`, slow-ROF cooling grace calibration).
+  - Prefers equipped `AttachmentType.MUZZLE` attachments (suppressors, muzzle brakes, compensators, flash hiders) via deferred post-`renderAccelerated` replay (compatible with Accelerated Rendering `-935` layer, scope stencils, and Oculus shaders); automatically skips bayonets (`show_muzzle = true`, `meleeData`, and blade keywords) while allowing the gun's visible built-in muzzle to glow normally.
+  - Resolves built-in `muzzle_default` / muzzle / barrel parts cleanly across compound `gun_and_righthand` wrappers (M4A1, M16, AWP, MP7, P90, SCAR, etc.) and skips models without reliable renderable muzzle geometry.
+- **Standing & Crouched In-Place Turn Footsteps (`leg_movement.toml`)**:
+  - Compact alternating pivot footsteps driven strictly by horizontal `yBodyRot` with `±180°` wrap-around, `8°/s` angular-velocity deadzone, configurable threshold (`30°` default), and crouch lower-lift grounding (ignores independent camera look and Q/E peeking; exits immediately on prone/swim/riding/parkour/airborne/walk/brake).
+- **ADS Arm Fatigue & HandyCam Synergy (`recoil_curves.toml`)**:
+  - Re-tuned sustained ADS fire fatigue to larger, slower, controllable low-frequency camera sway (`~1.7x` amplitude, `~0.5x` frequency), added independent `frequencyScale` (`0.2–1.5`), fixed crouched double-attenuation, added C1 soft-knee gain clamp (`< 3.0`), gun weight effort scaling, and moved all fatigue settings into **Camera & Mod Synergy > HandyCam Synergy**.
+- **Gun Weight, Peek & Movement Refinements**:
+  - Gun weight integration for peek speed and arm fatigue, projectile launch offset refinement, prone 8-way leg movement & crawl detection polish, and tactical crouch idle/walk stance with torso-locked hip sockets.
+
+### Bug Fixes & Compatibility
+- **Oculus / Iris Shaders Refit Background Blur**: Fixed missing world background blur and inverted bottom-left 1/4-screen artifact behind the stats panel under shader packs (`IrisApi` detection + `AFTER_LEVEL` hardware depth-mask snapshot + post-final 2-pass Gaussian blur keeping the 3D gun sharp with smooth fade-in/out).
+- **Third-Person Refit Screen Gun Visibility**: Opening the Z-Tweaks refit workbench from third-person or Shoulder Surfing now smoothly switches to first-person so the 3D gun preview renders cleanly, and restores exact original perspective, camera orientation, and 3P blur fade-out on close.
+- **TaCZ: Labs Real-Time Dynamic Crosshair Spread**: Fixed dead TaCZ 1.2.0 `RecoilModifier` (`ParameterizedCachePair`) cache check, switched bloom tracking to `GunFireEvent`, eliminated double low-pass `1/e` single-shot bloom collapse, unified degree-to-pixel real-time stance/movement/sprint/airborne/ADS scaling, and lowered `ArcCrosshair` minimum radius.
+- **Concise Mod Description**: Unified `META-INF/mods.toml` and `gradle.properties` `mod_description` into a clean core-feature summary.
+- **Performance & Thread-Safety Hardening**: Made cross-thread recoil splines (`TrackedSplines`), `TaczCompat` lazy init, and `CrosshairShootManager` penalty thread-safe (`volatile`/double-checked locking); eliminated duplicate `ModConfigEvent` baking; added per-frame `RunBrakeController` PoseStack depth reset; preserved `GL_DEPTH_WRITEMASK` in `ScreenBlur`; downgraded `[KTEO gun]` tick logs to `DEBUG`; removed redundant `ParCoolCompat` reflection and hot-path mixin overhead.
+
+### Verification
+- Verified with **225/225 passing JUnit 5 unit tests** across 42 test suites (0 failures, 0 errors, 0 skipped), `236/236` EN/ZH localization parity, all 7 `MixinConfigs` + `refmap`, and strict dedicated-server safety.
+
+---
+
 ## [1.0.0] - Initial Public Release
 
 First public release unifying five TaCZ 1.20.1 Forge experience enhancement modules under one dedicated-server-safe mod (`katuria_tacz_opt`) with a unified 7-tab Cloth Config UI and lossless legacy config migration.

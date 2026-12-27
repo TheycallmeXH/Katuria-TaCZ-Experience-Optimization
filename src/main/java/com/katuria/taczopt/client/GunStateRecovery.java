@@ -1,0 +1,116 @@
+package com.katuria.taczopt.client;
+
+import com.katuria.taczopt.KaturiaTaczOptMod;
+import com.mojang.logging.LogUtils;
+import com.tacz.guns.api.client.gameplay.IClientPlayerGunOperator;
+import com.tacz.guns.api.entity.IGunOperator;
+import com.tacz.guns.api.entity.ShootResult;
+import com.tacz.guns.api.item.IGun;
+import com.tacz.guns.client.gameplay.LocalPlayerAim;
+import com.tacz.guns.client.input.AimKey;
+import com.tacz.guns.client.input.ShootKey;
+import com.tacz.guns.util.time.GunTime;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.entity.Pose;
+import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
+import org.mods.gd656peek.compat.tacz.TaczCompat;
+import org.slf4j.Logger;
+
+@Mod.EventBusSubscriber(modid = KaturiaTaczOptMod.MOD_ID, value = Dist.CLIENT)
+public final class GunStateRecovery {
+    private static final Logger LOGGER = LogUtils.getLogger();
+    private static final GunUpdateGuard GUARD = new GunUpdateGuard();
+    private static boolean handUpdated, unsupported, firedThisPress;
+    private static int owner = Integer.MIN_VALUE;
+    private static int idleSprintTicks, incompleteAimTicks, rejectedTicks;
+    private static long lastReport;
+    private static ShootResult lastShot;
+
+    private GunStateRecovery() {}
+
+    public static void onTuckUpdate() {
+        handUpdated = true;
+    }
+
+    public static void onShotResult(ShootResult result) {
+        lastShot = result;
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onTick(TickEvent.ClientTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || unsupported) return;
+        Minecraft mc = Minecraft.getInstance();
+        LocalPlayer player = mc.player;
+        if (player == null || mc.screen != null || mc.isPaused() || !mc.isWindowActive()
+                || !player.isAlive() || player.isSpectator() || !(player.getMainHandItem().getItem() instanceof IGun)) {
+            if (owner != Integer.MIN_VALUE) reset();
+            return;
+        }
+        if (owner != player.getId()) {
+            reset();
+            owner = player.getId();
+        }
+        try {
+            update(player);
+        } catch (LinkageError | RuntimeException e) {
+            unsupported = true;
+            LOGGER.warn("[KTEO] Disabled gun recovery for incompatible client API", e);
+        } finally {
+            // Do not count a fallback update as a hand render on the next tick.
+            handUpdated = false;
+            lastShot = null;
+        }
+    }
+
+    private static void update(LocalPlayer player) {
+        if (GUARD.needsTuckUpdate(handUpdated, handUpdated ? 0 : TaczCompat.getTaczAdditionsGunTuckProgress())) {
+            TaczCompat.refreshGunTuck(player);
+        }
+        boolean aim = AimKey.AIM_KEY.isDown();
+        boolean shoot = ShootKey.SHOOT_KEY.isDown();
+        boolean idle = player.onGround() && player.getPose() == Pose.STANDING && !player.isPassenger()
+                && !player.isInWater() && player.input.forwardImpulse == 0 && player.input.leftImpulse == 0
+                && player.getDeltaMovement().horizontalDistanceSqr() < 1.0E-5;
+        idleSprintTicks = idle && player.isSprinting() ? Math.min(3, idleSprintTicks + 1) : 0;
+        if (idleSprintTicks == 3 && (aim || shoot)) player.setSprinting(false);
+
+        var client = IClientPlayerGunOperator.fromLocalPlayer(player);
+        var data = client.getDataHolder();
+        float progress = data.clientAimingProgress;
+        boolean stalled = GUARD.needsAimUpdate(data.clientAimingTimestamp, GunTime.nowMillis(),
+                client.isAim(), progress, data.clientStateLock);
+        if (stalled && GunTime.shouldTick()) {
+            // Never write ADS, reset a lock or replay input. Let TaCZ run its own checks.
+            if (data.clientStateLock) data.tickStateLock();
+            new LocalPlayerAim(data, player).tickAimingProgress();
+        }
+        incompleteAimTicks = idle && aim && progress < 0.99F ? incompleteAimTicks + 1 : 0;
+        firedThisPress = shoot && (firedThisPress || lastShot == ShootResult.SUCCESS);
+        rejectedTicks = idle && shoot && !firedThisPress ? rejectedTicks + 1 : 0;
+        if (stalled || incompleteAimTicks == 24 || rejectedTicks == 12
+                || (idle && (lastShot == ShootResult.FORGE_EVENT_CANCEL || lastShot == ShootResult.IS_SPRINTING))) {
+            long now = System.nanoTime();
+            if (lastReport != 0 && now - lastReport < 2_000_000_000L) return;
+            lastReport = now;
+            var op = IGunOperator.fromLivingEntity(player);
+            LOGGER.debug("[KTEO gun] shot={} aimKey={} aim={} ads={} syncedAds={} missedTick={} lock={} sprint={} sprintTime={} crawl={} tuck={} draw={} reload={} bolt={}",
+                    lastShot, aim, client.isAim(), progress, op.getSynAimingProgress(), stalled, data.clientStateLock,
+                    player.isSprinting(), op.getSynSprintTime(), client.isCrawl(), TaczCompat.getTaczAdditionsGunTuckProgress(),
+                    op.getSynDrawCoolDown(), op.getSynReloadState().getStateType(), op.getSynIsBolting());
+        }
+    }
+
+    private static void reset() {
+        GUARD.reset();
+        owner = Integer.MIN_VALUE;
+        idleSprintTicks = incompleteAimTicks = rejectedTicks = 0;
+        firedThisPress = false;
+        lastShot = null;
+        handUpdated = false;
+    }
+}

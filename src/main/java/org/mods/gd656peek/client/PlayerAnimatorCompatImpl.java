@@ -53,15 +53,25 @@ public final class PlayerAnimatorCompatImpl {
         public Vec3f get3DTransform(
             @NotNull String modelName, @NotNull TransformType type, float tickDelta, @NotNull Vec3f value0
         ) {
-            if (!shouldAnimate(this.player, tickDelta) || FirstPersonMode.isFirstPersonPass()) {
+            if ((type != TransformType.ROTATION && type != TransformType.POSITION)
+                || !("head".equals(modelName) || "torso".equals(modelName)
+                    || "leftArm".equals(modelName) || "rightArm".equals(modelName))
+                || FirstPersonMode.isFirstPersonPass() || !canAnimate(this.player)) {
                 return value0;
             }
 
             float renderOffset = PeekHandler.getRenderOffsetForPlayer(this.player, tickDelta);
+            float renderAngleDeg = PeekHandler.getRenderAngleForPlayer(this.player, tickDelta);
+            if (!hasLean(renderAngleDeg, renderOffset)) {
+                return value0;
+            }
+            PeekRestrictions.PlayerStateSnapshot snapshot = PeekRestrictions.PlayerStateSnapshot.capture(this.player);
+            if (snapshot.parcool.blockingAction || ParCoolCompat.hasBlockingParkourAnimation(this.player, snapshot.parcool)) {
+                return value0;
+            }
             float normalizedOffset = PeekMath.normalizedOffset(
                 renderOffset, PeekHandler.getServerPlayerLateralOffset()
             );
-            float renderAngleDeg = PeekHandler.getRenderAngleForPlayer(this.player, tickDelta);
             float signedAngleRad = (float) (-Math.toRadians(renderAngleDeg));
             float direction = normalizedOffset != 0.0F
                 ? (float) (-Mth.sign(normalizedOffset))
@@ -72,24 +82,19 @@ public final class PlayerAnimatorCompatImpl {
                 : Mth.clamp(Math.abs(renderAngleDeg) / (float) refAngle, 0.0F, 1.0F);
             float intensity = Math.max(Math.abs(normalizedOffset), angleIntensity);
 
-            PeekRestrictions.PeekPosture posture = PeekRestrictions.resolvePosture(this.player);
+            PeekRestrictions.PeekPosture posture = PeekRestrictions.resolvePosture(snapshot);
             if (posture == PeekRestrictions.PeekPosture.PRONE) {
-                if (type == TransformType.ROTATION) {
-                    return applyProneRotation(modelName, value0, direction, intensity, signedAngleRad);
-                }
-                if (type == TransformType.POSITION) {
-                    return applyPronePosition(modelName, value0, signedAngleRad, intensity);
-                }
-                return value0;
+                // Root roll is already applied by PeekHandler. Only articulate the neck here.
+                if (!"head".equals(modelName)) return value0;
+                return type == TransformType.ROTATION
+                    ? value0.add(new Vec3f(0, signedAngleRad * 0.35F, signedAngleRad * 0.45F))
+                    : value0.add(new Vec3f(Mth.clamp(renderOffset * 6.4F, -2.5F, 2.5F), 0, 0));
             }
 
             if (type == TransformType.ROTATION) {
                 return applyRotation(modelName, value0, direction, intensity, signedAngleRad);
             }
-            if (type == TransformType.POSITION) {
-                return applyPosition(modelName, value0, signedAngleRad, intensity);
-            }
-            return value0;
+            return applyPosition(modelName, value0, signedAngleRad, intensity);
         }
 
         @Override
@@ -102,19 +107,19 @@ public final class PlayerAnimatorCompatImpl {
             return FirstPersonMode.NONE;
         }
 
+        private static boolean canAnimate(AbstractClientPlayer player) {
+            return player != null && player.isAlive() && !player.isSpectator() && PeekHandler.isBetterPeekModelEnabled();
+        }
+
+        private static boolean hasLean(float angle, float offset) {
+            return Math.abs(angle) > 0.05F || Math.abs(offset) > 0.005F;
+        }
+
         private static boolean shouldAnimate(AbstractClientPlayer player, float partialTick) {
-            if (player == null || !player.isAlive() || player.isSpectator()) {
-                return false;
-            }
-            if (!PeekHandler.isBetterPeekModelEnabled()) {
-                return false;
-            }
-            // Yield gracefully to ParCool full-body animations (Roll, Slide, WallRun, Vault, etc.)
-            if (ParCoolCompat.isPlayingBlockingAnimation(player)) {
-                return false;
-            }
-            return Math.abs(PeekHandler.getRenderAngleForPlayer(player, partialTick)) > 0.05F
-                || Math.abs(PeekHandler.getRenderOffsetForPlayer(player, partialTick)) > 0.005F;
+            return canAnimate(player)
+                && hasLean(PeekHandler.getRenderAngleForPlayer(player, partialTick),
+                    PeekHandler.getRenderOffsetForPlayer(player, partialTick))
+                && !ParCoolCompat.isPlayingBlockingAnimation(player);
         }
 
         private static Vec3f applyRotation(
@@ -145,79 +150,32 @@ public final class PlayerAnimatorCompatImpl {
         private static final float MAX_TORSO_OFFSET_PX = 11.5F;
 
         private static Vec3f applyPosition(String modelName, Vec3f value0, float angleRad, float intensity) {
-            Vec3f torsoOffset = clampOffsetMagnitude(
-                pivotAroundWaist(angleRad, 6.4F, 1.08F).add(peekPush(angleRad, 3.2F, 0.65F)),
-                MAX_TORSO_OFFSET_PX
-            );
-            Vec3f shoulderOffset = clampOffsetMagnitude(
-                pivotAroundWaist(angleRad, 9.1F, 1.06F).add(peekPush(angleRad, 1.4F, -0.02F)),
-                MAX_TORSO_OFFSET_PX + 1.0F
-            );
-            Vec3f headOffset = clampOffsetMagnitude(
-                pivotAroundWaist(angleRad, 11.8F, 1.06F).add(peekPush(angleRad, 0.6F, 0.55F)),
-                MAX_TORSO_OFFSET_PX + 2.5F
-            );
-
             return switch (modelName) {
-                case "torso" -> value0.add(scale(torsoOffset, intensity));
-                case "head" -> value0.add(scale(headOffset.add(new Vec3f(0.0F, -0.06F, 0.0F)), intensity));
-                case "rightArm" -> value0.add(scale(shoulderOffset.add(new Vec3f(-0.18F, -0.04F, 0.0F)), intensity));
-                case "leftArm" -> value0.add(scale(shoulderOffset.add(new Vec3f(0.12F, 0.02F, 0.0F)), intensity));
+                case "torso" -> pivot(value0, angleRad, intensity, 6.4F, 1.08F, 3.2F, 0.65F,
+                    MAX_TORSO_OFFSET_PX, 0.0F, 0.0F);
+                case "head" -> pivot(value0, angleRad, intensity, 11.8F, 1.06F, 0.6F, 0.55F,
+                    MAX_TORSO_OFFSET_PX + 2.5F, 0.0F, -0.06F);
+                case "rightArm", "leftArm" -> pivot(value0, angleRad, intensity, 9.1F, 1.06F, 1.4F, -0.02F,
+                    MAX_TORSO_OFFSET_PX + 1.0F, modelName.equals("rightArm") ? -0.18F : 0.12F,
+                    modelName.equals("rightArm") ? -0.04F : 0.02F);
                 default -> value0;
             };
         }
 
-        private static Vec3f clampOffsetMagnitude(Vec3f offset, float maxMagnitudePx) {
-            float x = offset.getX();
-            float y = offset.getY();
-            float z = offset.getZ();
-            float lenSq = x * x + y * y + z * z;
-            if (lenSq <= maxMagnitudePx * maxMagnitudePx || lenSq <= 1.0E-6F) {
-                return offset;
+        // Clamp the waist pivot before adding each bone's correction. Vec3f boxes every component.
+        private static Vec3f pivot(Vec3f base, float angle, float intensity, float height, float scale,
+                                   float lateral, float vertical, float limit, float dx, float dy) {
+            float sin = Mth.sin(angle);
+            float x = sin * height * scale + sin * lateral;
+            float y = -(1.0F - Mth.cos(angle)) * height * scale + vertical;
+            float lenSq = x * x + y * y;
+            if (lenSq > limit * limit) {
+                float factor = limit / Mth.sqrt(lenSq);
+                x *= factor;
+                y *= factor;
             }
-            float factor = maxMagnitudePx / Mth.sqrt(lenSq);
-            return new Vec3f(x * factor, y * factor, z * factor);
+            return new Vec3f(base.getX() + (x + dx) * intensity, base.getY() + (y + dy) * intensity, base.getZ());
         }
 
-        /**
-         * Grounded prone lean: mild roll around the body forward axis without standing waist-height lift.
-         */
-        private static Vec3f applyProneRotation(
-            String modelName, Vec3f value0, float direction, float intensity, float angleRad
-        ) {
-            return switch (modelName) {
-                case "torso" -> value0.add(new Vec3f(0.0F, 0.04F * direction * intensity, angleRad * 0.55F));
-                case "head" -> value0.add(new Vec3f(0.0F, 0.08F * direction * intensity, angleRad * 0.85F));
-                case "rightArm" -> value0.add(new Vec3f(0.0F, 0.03F * direction * intensity, angleRad * 0.50F));
-                case "leftArm" -> value0.add(new Vec3f(0.0F, 0.03F * direction * intensity, angleRad * 0.50F));
-                default -> value0;
-            };
-        }
-
-        private static Vec3f applyPronePosition(String modelName, Vec3f value0, float angleRad, float intensity) {
-            float sin = Mth.sin(angleRad) * intensity;
-            return switch (modelName) {
-                case "torso" -> value0.add(new Vec3f(sin * 1.4F, 0.0F, 0.0F));
-                case "head" -> value0.add(new Vec3f(sin * 2.2F, 0.0F, 0.0F));
-                case "rightArm", "leftArm" -> value0.add(new Vec3f(sin * 1.2F, 0.0F, 0.0F));
-                default -> value0;
-            };
-        }
-
-        private static Vec3f pivotAroundWaist(float angleRad, float heightAboveWaist, float scale) {
-            float sin = Mth.sin(angleRad);
-            float cos = Mth.cos(angleRad);
-            float x = sin * heightAboveWaist * scale;
-            float y = -(1.0F - cos) * heightAboveWaist * scale;
-            return new Vec3f(x, y, 0.0F);
-        }
-
-        private static Vec3f peekPush(float angleRad, float lateralAmount, float verticalAmount) {
-            return new Vec3f(Mth.sin(angleRad) * lateralAmount, verticalAmount, 0.0F);
-        }
-
-        private static Vec3f scale(Vec3f value, float factor) {
-            return new Vec3f(value.getX() * factor, value.getY() * factor, value.getZ() * factor);
-        }
     }
 }

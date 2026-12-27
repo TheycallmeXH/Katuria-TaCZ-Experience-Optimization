@@ -26,7 +26,6 @@ import net.minecraftforge.fml.ModList;
 import org.mods.gd656peek.compat.parcool.ParCoolCompat;
 
 import javax.annotation.Nullable;
-import java.lang.reflect.Method;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -61,8 +60,6 @@ public final class DoorInteractionClientRuntime {
     private static volatile ActiveReach localReach = null;
     private static boolean clientEventsRegistered = false;
     private static Boolean taaLoadedCache = null;
-    private static boolean parCoolHasBlockingAnimResolved = false;
-    private static Method parCoolHasBlockingAnimMethod = null;
 
     private DoorInteractionClientRuntime() {
     }
@@ -570,33 +567,8 @@ public final class DoorInteractionClientRuntime {
         if (player == null) {
             return false;
         }
-        if (ParCoolCompat.isPlayingBlockingAnimation(player)) {
-            return true;
-        }
         ParCoolCompat.Snapshot snap = ParCoolCompat.inspect(player);
-        if (snap.blockingAction || snap.crawling) {
-            return true;
-        }
-        // Forward-compatible hook for ParCool 4.x PlayerAnimator instant-action checks
-        // (e.g., Breakfall/LongJump/TrickJump/WallJump/WallRun) once added to ParCoolCompat.
-        if (!parCoolHasBlockingAnimResolved) {
-            parCoolHasBlockingAnimResolved = true;
-            try {
-                parCoolHasBlockingAnimMethod =
-                        ParCoolCompat.class.getMethod("hasBlockingParCoolAnimation", Player.class);
-            } catch (ReflectiveOperationException ignored) {
-                parCoolHasBlockingAnimMethod = null;
-            }
-        }
-        if (parCoolHasBlockingAnimMethod != null) {
-            try {
-                if (Boolean.TRUE.equals(parCoolHasBlockingAnimMethod.invoke(null, player))) {
-                    return true;
-                }
-            } catch (ReflectiveOperationException ignored) {
-            }
-        }
-        return false;
+        return snap.blockingAction || snap.crawling || ParCoolCompat.hasBlockingParkourAnimation(player, snap);
     }
 
     private static boolean shouldYieldToTaa() {

@@ -104,16 +104,17 @@ public final class RunBrakeMotionLibrary {
             RunBrakePose out
     ) {
         double twoPi = Math.PI * 2.0;
-        double stridePulse = Math.abs(Math.sin(sprintPhase * twoPi));
-        double rootY = -0.14 - 0.08 * stridePulse;
-        double rootRotX = -5.2 - 0.7 * stridePulse;
+        double stride = Math.sin(sprintPhase * twoPi);
+        double stridePulse = stride * stride;
+        double rootY = -0.22 + 0.28 * stridePulse;
+        double rootRotX = -5.0 - 0.9 * stridePulse;
 
         // Subtle diagonal bank + yaw-rate cornering lean
-        double diagSin = Math.sin(Math.toRadians(clamp(relativeAngleDeg, -60.0, 60.0)));
+        double diagSin = Math.sin(Math.toRadians(relativeAngleDeg));
         double diagBank = -diagSin * 3.0;
         double yawBank = -clamp(smoothedYawRateDegPerTick * 0.45, -5.5, 5.5);
-        double rootRotZ = clamp(diagBank + yawBank, -7.0, 7.0);
-        double rootRotY = clamp(smoothedYawRateDegPerTick * 0.10, -2.0, 2.0);
+        double rootRotZ = clamp(diagBank + yawBank + 0.65 * stride, -7.0, 7.0);
+        double rootRotY = clamp(smoothedYawRateDegPerTick * 0.10 - 0.85 * stride, -2.0, 2.0);
 
         out.setRoot(0.0, rootY, 0.0, rootRotX, rootRotY, rootRotZ);
     }

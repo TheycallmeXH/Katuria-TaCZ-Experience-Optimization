@@ -1,5 +1,7 @@
 package com.katuria.taczopt.animation.legs;
 
+import org.joml.Matrix3f;
+
 /**
  * Reusable mutable 12-DOF lower-body pose (6 DOF per leg: translation in model pixels and
  * Euler rotation offsets in degrees). Designed for zero per-frame heap allocation.
@@ -20,6 +22,37 @@ public final class LegPose {
     public double rRotZ;
 
     public LegPose() {
+    }
+
+    void placeAtHips(boolean crouching, float x, float y, float z, Matrix3f rotation) {
+        if (crouching) {
+            // Anchor inside the lower torso in its own frame. Stride belongs mostly
+            // in the leg angles; translating the entire thigh 3 px opens a hip gap.
+            double left = 1.9 + clamp(lx * 0.18, -0.35, 0.35);
+            double right = -1.9 + clamp(rx * 0.18, -0.35, 0.35);
+            double leftZ = clamp(lz * 0.24 + rotation.m20() * 0.85, -1.15, 1.15);
+            double rightZ = clamp(rz * 0.24 - rotation.m20() * 0.85, -1.15, 1.15);
+            // Keep the vanilla crouch height if it lies within the animated pelvis.
+            double localY = clamp((LegMovementKinematics.CROUCH_LEG_BASE_Y - y)
+                    / Math.max(0.5, rotation.m11()), 10.0, 11.3);
+            double leftY = localY + clamp(ly * 0.28, -0.45, 0.25);
+            double rightY = localY + clamp(ry * 0.28, -0.45, 0.25);
+            lx = x + rotation.m00() * left + rotation.m10() * leftY + rotation.m20() * leftZ;
+            ly = y + rotation.m01() * left + rotation.m11() * leftY + rotation.m21() * leftZ;
+            lz = z + rotation.m02() * left + rotation.m12() * leftY + rotation.m22() * leftZ;
+            rx = x + rotation.m00() * right + rotation.m10() * rightY + rotation.m20() * rightZ;
+            ry = y + rotation.m01() * right + rotation.m11() * rightY + rotation.m21() * rightZ;
+            rz = z + rotation.m02() * right + rotation.m12() * rightY + rotation.m22() * rightZ;
+            return;
+        }
+        lx += 1.9;
+        rx -= 1.9;
+        ly += LegMovementKinematics.STANDING_LEG_BASE_Y;
+        ry += LegMovementKinematics.STANDING_LEG_BASE_Y;
+    }
+
+    private static double clamp(double value, double min, double max) {
+        return Math.max(min, Math.min(max, value));
     }
 
     public void setZero() {
@@ -90,6 +123,10 @@ public final class LegPose {
     }
 
     public void dampTowards(LegPose target, double alpha) {
+        dampTowards(target, alpha, alpha);
+    }
+
+    void dampTowards(LegPose target, double alpha, double strideAlpha) {
         if (alpha <= 0.0) {
             return;
         }
@@ -98,16 +135,16 @@ public final class LegPose {
             return;
         }
         this.lx += (target.lx - this.lx) * alpha;
-        this.ly += (target.ly - this.ly) * alpha;
-        this.lz += (target.lz - this.lz) * alpha;
-        this.lRotX += (target.lRotX - this.lRotX) * alpha;
+        this.ly += (target.ly - this.ly) * strideAlpha;
+        this.lz += (target.lz - this.lz) * strideAlpha;
+        this.lRotX += (target.lRotX - this.lRotX) * strideAlpha;
         this.lRotY += (target.lRotY - this.lRotY) * alpha;
         this.lRotZ += (target.lRotZ - this.lRotZ) * alpha;
 
         this.rx += (target.rx - this.rx) * alpha;
-        this.ry += (target.ry - this.ry) * alpha;
-        this.rz += (target.rz - this.rz) * alpha;
-        this.rRotX += (target.rRotX - this.rRotX) * alpha;
+        this.ry += (target.ry - this.ry) * strideAlpha;
+        this.rz += (target.rz - this.rz) * strideAlpha;
+        this.rRotX += (target.rRotX - this.rRotX) * strideAlpha;
         this.rRotY += (target.rRotY - this.rRotY) * alpha;
         this.rRotZ += (target.rRotZ - this.rRotZ) * alpha;
     }

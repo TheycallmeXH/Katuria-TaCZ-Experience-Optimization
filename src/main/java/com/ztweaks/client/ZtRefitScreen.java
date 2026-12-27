@@ -208,7 +208,7 @@ public class ZtRefitScreen extends GunRefitScreen {
     private long cachedExternalSnapshotId = Long.MIN_VALUE;
     @Nullable
     private CompoundTag cachedCandidateGunTag = null;
-    private int cachedInventorySig = 0;
+    private final InventorySample inventorySample = new InventorySample();
     private int cachedFirstCreative = -1;
     private int cachedFirstBlocked = -1;
     private boolean cachedHasNoWhitelist = false;
@@ -410,6 +410,7 @@ public class ZtRefitScreen extends GunRefitScreen {
 
     @Override
     public void removed() {
+        VirtualAssembly.clear();
         // 仅清除 GUI 面板毛玻璃引用；共享 ScreenBlur 留给 ZtRefitTakeover 完成关闭后的平滑淡出
         ZtUi.clearBlur();
         AttachmentAnchors.clear();
@@ -649,8 +650,6 @@ public class ZtRefitScreen extends GunRefitScreen {
         if (player == null) {
             return;
         }
-        ResourceLocation previousId = selected >= 0 && selected < candidates.size()
-                ? attachmentIdOf(candidates.get(selected).stack()) : null;
         ItemStack gun = gunStack();
         IGun iGun = IGun.getIGunOrNull(gun);
         AttachmentType type = activeSlot;
@@ -672,36 +671,43 @@ public class ZtRefitScreen extends GunRefitScreen {
         boolean ownedOnly = ZtConfig.SURVIVAL_OWNED_ONLY.get();
         long externalSnapId = liberate ? -1L : LiberateBridge.externalSnapshotId(this);
         CompoundTag gunTag = gun.getTag();
-        int invSig = inventoryAttachmentSignature(player.getInventory());
-        if (type == cachedType && liberate == cachedLiberate && ownedOnly == cachedOwnedOnly
+        Inventory inventory = player.getInventory();
+        boolean sameSource = type == cachedType && liberate == cachedLiberate && ownedOnly == cachedOwnedOnly
                 && unlockMode == cachedUnlockMode && externalSnapId == cachedExternalSnapshotId
-                && invSig == cachedInventorySig && Objects.equals(gunTag, cachedCandidateGunTag)) {
+                && Objects.equals(gunTag, cachedCandidateGunTag);
+        // Some server slot updates bypass setChanged(). Recheck at least once per player tick.
+        int revision = inventory.getTimesChanged();
+        if (sameSource && inventorySample.current(player.tickCount, revision)) {
             return;
         }
+        boolean changed = inventorySample.update(player.tickCount, revision, inventoryAttachmentSignature(inventory));
+        if (sameSource && !changed) {
+            return;
+        }
+        ResourceLocation previousId = selected >= 0 && selected < candidates.size()
+                ? candidates.get(selected).id() : null;
         cachedType = type;
         cachedLiberate = liberate;
         cachedUnlockMode = unlockMode;
         cachedOwnedOnly = ownedOnly;
         cachedExternalSnapshotId = externalSnapId;
-        cachedInventorySig = invSig;
         cachedCandidateGunTag = gunTag == null ? null : gunTag.copy();
         refreshSlotSubOptions();
 
-        boolean noWhitelist = whitelistEmpty(iGun.getGunId(gun));
+        boolean noWhitelist = whitelistEmpty(gunInfoId);
         StatCatalog.StatDef stat = sortKey.stat();
         GunData gunData = null;
         AttachmentCacheProperty base = null;
         if (stat != null) {
-            gunData = TimelessAPI.getCommonGunIndex(iGun.getGunId(gun))
+            gunData = TimelessAPI.getCommonGunIndex(gunInfoId)
                     .map(CommonGunIndex::getGunData).orElse(null);
-            base = baseCache(gun, gunData);
-            if (base == null) {
+            base = cachedGunBaseCache;
+            if (base == null || gunData == null) {
                 stat = null;
             }
         }
 
         // 一次性建背包索引（O(41)）
-        Inventory inventory = player.getInventory();
         Map<ResourceLocation, Integer> invSlots = new HashMap<>();
         for (int i = 0; i < inventory.getContainerSize(); i++) {
             ItemStack item = inventory.getItem(i);
@@ -779,7 +785,7 @@ public class ZtRefitScreen extends GunRefitScreen {
                 continue;
             }
             found.add(new Candidate(stack, invSlot, allow, displayName,
-                    attId.getNamespace(), improvement, ext, virtualOem, locked, isEquipped));
+                    attId, improvement, ext, virtualOem, locked, isEquipped));
         }
 
         found.sort(candidateComparator(creative, liberate));
@@ -811,7 +817,7 @@ public class ZtRefitScreen extends GunRefitScreen {
         selected = 0;
         if (previousId != null) {
             for (int i = 0; i < candidates.size(); i++) {
-                if (previousId.equals(attachmentIdOf(candidates.get(i).stack()))) {
+                if (previousId.equals(candidates.get(i).id())) {
                     selected = i;
                     break;
                 }
@@ -824,9 +830,9 @@ public class ZtRefitScreen extends GunRefitScreen {
         Comparator<Candidate> byField;
         if (sortKey.isName()) {
             byField = Comparator.comparing((Candidate c) -> c.name().toLowerCase(Locale.ROOT))
-                    .thenComparing(c -> c.modId().toLowerCase(Locale.ROOT));
+                    .thenComparing(c -> c.id().getNamespace());
         } else if (sortKey.isMod()) {
-            byField = Comparator.comparing((Candidate c) -> c.modId().toLowerCase(Locale.ROOT))
+            byField = Comparator.comparing((Candidate c) -> c.id().getNamespace())
                     .thenComparing(c -> c.name().toLowerCase(Locale.ROOT));
         } else {
             byField = Comparator.comparingDouble(Candidate::improvement)
@@ -901,7 +907,27 @@ public class ZtRefitScreen extends GunRefitScreen {
         }
     }
 
-    /** 轻量 O(41) 背包配件签名：服务端安装/卸下回包后立即触发候选列表与增高架/变体自动刷新。 */
+    static final class InventorySample {
+        private int tick;
+        private int revision;
+        private int signature;
+        private boolean valid;
+
+        boolean current(int tick, int revision) {
+            return valid && this.tick == tick && this.revision == revision;
+        }
+
+        boolean update(int tick, int revision, int signature) {
+            boolean changed = !valid || this.signature != signature;
+            this.tick = tick;
+            this.revision = revision;
+            this.signature = signature;
+            valid = true;
+            return changed;
+        }
+    }
+
+    /** 背包配件签名：背包修改时刷新，并按游戏刻兜底检查服务端回包。 */
     private static int inventoryAttachmentSignature(Inventory inventory) {
         int hash = 1;
         for (int i = 0; i < inventory.getContainerSize(); i++) {
@@ -1016,14 +1042,13 @@ public class ZtRefitScreen extends GunRefitScreen {
      * 刷新左下塔科夫条形属性面板与悬停配件 Pros/Cons（按「枪 + NBT + 预览件」三元组缓存，零逐帧 eval）。
      */
     private void refreshPreview() {
-        buildGunInfo();
         ItemStack gun = gunStack();
         IGun iGun = IGun.getIGunOrNull(gun);
         Candidate preview = previewCandidate();
         boolean validPreview = preview != null && preview.allow() == AllowState.OK;
-        ResourceLocation gunId = iGun == null ? null : iGun.getGunId(gun);
+        ResourceLocation gunId = gunInfoId;
         CompoundTag tag = gun.getTag();
-        ResourceLocation itemId = validPreview ? attachmentIdOf(preview.stack()) : null;
+        ResourceLocation itemId = validPreview ? preview.id() : null;
         if (Objects.equals(gunId, deltaGunId) && Objects.equals(deltaGunTag, tag)
                 && Objects.equals(deltaItemId, itemId)) {
             return;
@@ -1338,6 +1363,7 @@ public class ZtRefitScreen extends GunRefitScreen {
         super.render(graphics, mouseX, mouseY, partialTick);
         trackMotionBudget();
         updateScreenBlur();
+        buildGunInfo();
         rebuildCandidates();
         refreshPreview();
         if (!liberateWarned && LiberateBridge.addonPresent() && !LiberateBridge.ready()) {
@@ -3443,7 +3469,7 @@ public class ZtRefitScreen extends GunRefitScreen {
             for (AttachmentType st : SLOT_TYPES) {
                 String idStr = target.attachments.get(st.name());
                 if (idStr != null && ix + 20 < panel.x() + panel.w() - 8) {
-                    ResourceLocation id = ResourceLocation.tryParse(idStr);
+                    ResourceLocation id = Tacz120Compat.presetAttachment(idStr, st);
                     if (id != null) {
                         ItemStack stack = AttachmentItemBuilder.create().setId(id).build();
                         itemCell(graphics, ix, iy, 18, false, false, false);
@@ -3547,6 +3573,7 @@ public class ZtRefitScreen extends GunRefitScreen {
     }
 
     private void updateScreenBlur() {
+        ZtRefitTakeover.ensurePostFinalShaderBlur(getMinecraft(), this);
         ThemeBlur blur = ZtUi.blur();
         boolean enabled = isWorldBlurWanted();
         float progress = ZtRefitTakeover.currentBlurProgress();
@@ -4261,6 +4288,11 @@ public class ZtRefitScreen extends GunRefitScreen {
         }
         // 2) 背包实物：走 TACZ 原生改装包
         if (entry.invSlot() >= 0) {
+            if (!entry.id().equals(attachmentIdOf(player.getInventory().getItem(entry.invSlot())))) {
+                invalidateCandidates();
+                notify(I18n.get("gui.z_tweaks.refit.msg.not_owned"));
+                return;
+            }
             SoundPlayManager.playerRefitSound(candidate, player, SoundManager.INSTALL_SOUND);
             NetworkHandler.CHANNEL.sendToServer(new ClientMessageRefitGun(entry.invSlot(), hotbarSlot, type));
             notify(I18n.get("gui.z_tweaks.refit.msg.installed", entry.name()));
@@ -4444,7 +4476,7 @@ public class ZtRefitScreen extends GunRefitScreen {
                 if (attIdStr == null) {
                     continue;
                 }
-                ResourceLocation attId = ResourceLocation.tryParse(attIdStr);
+                ResourceLocation attId = Tacz120Compat.presetAttachment(attIdStr, st);
                 if (attId == null) {
                     continue;
                 }
@@ -4597,7 +4629,7 @@ public class ZtRefitScreen extends GunRefitScreen {
             if (want.equals(have)) {
                 continue;
             }
-            ResourceLocation id = ResourceLocation.tryParse(want);
+            ResourceLocation id = Tacz120Compat.presetAttachment(want, type);
             if (id == null) {
                 missing.add(nameOfId(want));
                 continue;
@@ -4767,7 +4799,7 @@ public class ZtRefitScreen extends GunRefitScreen {
 
     // ---------------------------------------------------------------- 数据结构与小工具
 
-    private record Candidate(ItemStack stack, int invSlot, AllowState allow, String name, String modId,
+    private record Candidate(ItemStack stack, int invSlot, AllowState allow, String name, ResourceLocation id,
                              double improvement, @Nullable LiberateBridge.ExternalCandidate external,
                              boolean virtualOem, boolean locked, boolean equipped) {
     }
@@ -4849,7 +4881,11 @@ public class ZtRefitScreen extends GunRefitScreen {
     }
 
     private static String nameOfId(String id) {
-        return TimelessAPI.getClientAttachmentIndex(ResourceLocation.tryParse(id))
+        ResourceLocation parsed = ResourceLocation.tryParse(id);
+        if (parsed == null) {
+            return id;
+        }
+        return TimelessAPI.getClientAttachmentIndex(parsed)
                 .map(index -> Component.translatable(index.getName()).getString())
                 .orElse(id);
     }

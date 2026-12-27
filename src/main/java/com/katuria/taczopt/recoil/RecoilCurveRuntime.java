@@ -43,16 +43,22 @@ public final class RecoilCurveRuntime {
     private static volatile boolean standalonePresent = false;
     private static volatile boolean errorReported = false;
 
+    private record TrackedSplines(
+            PolynomialSplineFunction pitchPsf,
+            PolynomialSplineFunction yawPsf,
+            RecoilSpline pitchSpline,
+            RecoilSpline yawSpline
+    ) {
+    }
+
     // Cached active shaped splines paired with TaCZ's static PolynomialSplineFunction references
-    private static PolynomialSplineFunction trackedPitchPsf;
-    private static PolynomialSplineFunction trackedYawPsf;
-    private static RecoilSpline trackedPitchSpline;
-    private static RecoilSpline trackedYawSpline;
+    private static volatile TrackedSplines trackedSplines;
 
     private RecoilCurveRuntime() {
     }
 
     public static void registerClientEvents() {
+        ArmFatigueRuntime.register();
         MinecraftForge.EVENT_BUS.addListener(EventPriority.LOWEST, false, RecoilCurveRuntime::onGunShoot);
         MinecraftForge.EVENT_BUS.addListener(RecoilCurveRuntime::onClientLogout);
         MinecraftForge.EVENT_BUS.addListener(RecoilCurveRuntime::onClientClone);
@@ -93,16 +99,14 @@ public final class RecoilCurveRuntime {
     }
 
     public static void resetAll() {
+        ArmFatigueRuntime.reset();
         SHOT_SEQUENCE.reset();
         resetSubFrameOnly();
     }
 
     public static void resetSubFrameOnly() {
         SUB_FRAME_EVALUATOR.reset();
-        trackedPitchPsf = null;
-        trackedYawPsf = null;
-        trackedPitchSpline = null;
-        trackedYawSpline = null;
+        trackedSplines = null;
     }
 
     public record ShapedPair(PolynomialSplineFunction pitch, PolynomialSplineFunction yaw) {
@@ -225,10 +229,7 @@ public final class RecoilCurveRuntime {
         }
         RecoilSpline resolvedPitch = pitchSpline != null ? pitchSpline : TaCZSplineAdapter.fromCommons(pitchPsf);
         RecoilSpline resolvedYaw = yawSpline != null ? yawSpline : TaCZSplineAdapter.fromCommons(yawPsf);
-        trackedPitchPsf = pitchPsf;
-        trackedYawPsf = yawPsf;
-        trackedPitchSpline = resolvedPitch;
-        trackedYawSpline = resolvedYaw;
+        trackedSplines = new TrackedSplines(pitchPsf, yawPsf, resolvedPitch, resolvedYaw);
         SUB_FRAME_EVALUATOR.beginShot(nowNanosSafe(), resolvedPitch != null, resolvedYaw != null);
     }
 
@@ -259,7 +260,8 @@ public final class RecoilCurveRuntime {
         }
 
         // If another mod swapped spline instances externally after initialCameraRecoil, fall back cleanly
-        if (currentPitchPsf != trackedPitchPsf || currentYawPsf != trackedYawPsf) {
+        TrackedSplines tracked = trackedSplines;
+        if (tracked == null || currentPitchPsf != tracked.pitchPsf() || currentYawPsf != tracked.yawPsf()) {
             return null;
         }
         if (!SUB_FRAME_EVALUATOR.isActive()) {
@@ -268,8 +270,8 @@ public final class RecoilCurveRuntime {
 
         SubFrameRecoilEvaluator.FrameDelta delta = SUB_FRAME_EVALUATOR.step(
                 nowNanosSafe(),
-                trackedPitchSpline,
-                trackedYawSpline
+                tracked.pitchSpline(),
+                tracked.yawSpline()
         );
         if (delta.pitchDelta() != 0.0 || delta.yawDelta() != 0.0) {
             applyCameraRotationDelta(player, (float) delta.pitchDelta(), (float) delta.yawDelta());

@@ -10,6 +10,97 @@ import org.junit.jupiter.api.Test;
 class LegMovementKinematicsTest {
 
     @Test
+    void taczSlideRequestDuringCrouchDoesNotSuppressLegsButActualParkourDoes() {
+        var tuning = LegMovementKinematics.Tuning.defaults();
+        var ctx = new LegMovementKinematics.ContextFlags();
+        ctx.crouching = ctx.taczTweaksSliding = true;
+        for (int sector = 0; sector < 8; sector++) {
+            var state = new LegMovementKinematics.PlayerLegState(1, 2, 0, 0, 0);
+            double angle = Math.toRadians(sector * 45.0);
+            state.recordTickPosition(-Math.sin(angle) * 0.06, Math.cos(angle) * 0.06);
+            LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 0, 0.05);
+            assertEquals(LegMotion.bySectorIndex(sector), state.dominantMotion());
+            assertTrue(state.activeWeight() > 0);
+            ctx.parcoolBlocking = true;
+            LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 0, 0.05);
+            assertEquals(0, state.activeWeight());
+            ctx.parcoolBlocking = false;
+        }
+    }
+
+    @Test
+    void slowCrouchTracksAllEightDirectionsAndReturnsToIdle() {
+        var tuning = LegMovementKinematics.Tuning.defaults();
+        tuning.crouchStrideScale = 0.7;
+        var ctx = new LegMovementKinematics.ContextFlags();
+        ctx.crouching = true;
+        for (double speed : new double[]{0.06, 0.012, 0.002}) {
+            for (int sector = 0; sector < 8; sector++) {
+                var state = new LegMovementKinematics.PlayerLegState(1, 2, 0, 0, 0);
+                double angle = Math.toRadians(sector * 45.0);
+                double dx = -Math.sin(angle) * speed;
+                double dz = Math.cos(angle) * speed;
+                double min = Double.MAX_VALUE;
+                double max = -Double.MAX_VALUE;
+                for (int tick = 1; tick <= 60; tick++) {
+                    state.recordTickPosition(dx * tick, dz * tick);
+                    for (int frame = 0; frame < 3; frame++) {
+                        LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 0, 1.0 / 60);
+                        if (tick > 15) {
+                            var p = state.smoothedPose();
+                            double split = p.lRotX - p.rRotX;
+                            min = Math.min(min, split);
+                            max = Math.max(max, split);
+                        }
+                    }
+                }
+                String label = "sector=" + sector + " speed=" + speed;
+                assertEquals(LegMotion.bySectorIndex(sector), state.dominantMotion(), label);
+                assertTrue(max - min > 15, label + " alternating legs=" + (max - min));
+                state.recordTickPosition(dx * 60, dz * 60);
+                state.recordTickPosition(dx * 60, dz * 60);
+                LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 0, 1.0 / 60);
+                assertEquals(LegMotion.GUN_IDLE, state.dominantMotion());
+            }
+        }
+    }
+
+    @Test
+    void crouchKeepsPriorityOverLingeringSprintFlags() {
+        var tuning = LegMovementKinematics.Tuning.defaults();
+        var ctx = new LegMovementKinematics.ContextFlags();
+        ctx.crouching = ctx.sprinting = ctx.parcoolFastRunning = true;
+        tuning.enableWhileSprinting = false;
+        tuning.yieldToParCoolFastRun = true;
+        var state = new LegMovementKinematics.PlayerLegState(1, 2, 0, 0, 0);
+        state.recordTickPosition(0.05, 0);
+        LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 0, 0.05);
+        assertEquals(LegMotion.WALK_LEFT, state.dominantMotion());
+        assertEquals(0, state.sprintBlend());
+    }
+
+    @Test
+    void renderedSprintRetainsPushOffAtDifferentFrameRates() {
+        var tuning = LegMovementKinematics.Tuning.defaults();
+        var ctx = new LegMovementKinematics.ContextFlags();
+        ctx.sprinting = true;
+        for (int fps : new int[]{30, 60, 144, 240}) {
+            var state = new LegMovementKinematics.PlayerLegState(1, 2, 0, 0, 0);
+            double peak = 0;
+            for (int f = 0; f < fps * 3; f++) {
+                if (f == 0 || f * 20 / fps != (f - 1) * 20 / fps) {
+                    state.recordTickPosition(0, (1 + f * 20 / fps) * 0.28);
+                }
+                LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 0, 1.0 / fps);
+                if (f > fps) {
+                    peak = Math.max(peak, state.smoothedPose().lRotX);
+                }
+            }
+            assertTrue(peak >= 32 && peak <= 50, "fps=" + fps + " peak=" + peak);
+        }
+    }
+
+    @Test
     void classifiesAllEightMovementDirectionsRelativeToBodyYaw() {
         double[] yaws = {0.0, 90.0, -90.0, 180.0, 37.5, -142.25};
         LegMotion[] expected = {
@@ -451,5 +542,112 @@ class LegMovementKinematicsTest {
         state.recordTickPosition(dx26 + dx35, z + dz26 + dz35);
         LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 0.0, 1.0 / 60.0);
         assertEquals(LegMotion.WALK_FORWARD_RIGHT, state.dominantMotion());
+    }
+
+    @Test
+    void crouchIdleStanceIsTacticalGroundedAliveAndSmoothEvenAtLegacyScale() {
+        LegMovementKinematics.Tuning tuning = LegMovementKinematics.Tuning.defaults();
+        tuning.crouchStrideScale = 0.7; // Matches stale user TOML value
+        LegMovementKinematics.ContextFlags ctx = new LegMovementKinematics.ContextFlags();
+        LegMovementKinematics.PlayerLegState state = new LegMovementKinematics.PlayerLegState(1L, 2L, 0, 0.0, 0.0);
+
+        // Start standing idle
+        state.recordTickPosition(0.0, 0.0);
+        state.recordTickPosition(0.0, 0.0);
+        for (int f = 0; f < 30; f++) {
+            LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 0.0, 1.0 / 60.0);
+        }
+        assertEquals(-5.0, state.smoothedPose().lRotX, 0.25);
+        assertEquals(10.0, state.smoothedPose().rRotX, 0.25);
+        assertEquals(LegMovementKinematics.STANDING_LEG_BASE_Y, LegMovementKinematics.resolveBaseY(false), 1.0E-6);
+        assertEquals(LegMovementKinematics.STANDING_LEG_BASE_Z, LegMovementKinematics.resolveBaseZ(false), 1.0E-6);
+
+        // Enter crouch -> hip pivot locks directly to torso crouch socket & pose blends smoothly
+        ctx.crouching = true;
+        assertEquals(LegMovementKinematics.CROUCH_LEG_BASE_Y, LegMovementKinematics.resolveBaseY(true), 1.0E-6);
+        assertEquals(LegMovementKinematics.CROUCH_LEG_BASE_Z, LegMovementKinematics.resolveBaseZ(true), 1.0E-6);
+
+        LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 0.0, 1.0 / 60.0);
+        double midLeftPitch = state.smoothedPose().lRotX;
+        assertTrue(midLeftPitch < -5.2 && midLeftPitch > -16.0,
+                "Expected smooth blend from standing idle into crouched stance, got " + midLeftPitch);
+
+        // Settle into crouched combat stance
+        for (int f = 0; f < 40; f++) {
+            LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 0.0, 1.0 / 60.0);
+        }
+        assertTrue(state.crouchBlend() > 0.95);
+        LegPose p = state.smoothedPose();
+        // Clearly staggered tactical crouch (old stiff pose was only -5.3° / +8.1° = 13.4° split)
+        assertTrue(p.lRotX <= -15.0, "Expected strong lead crouch pitch <= -15°, got " + p.lRotX);
+        assertTrue(p.rRotX >= 20.0, "Expected strong rear brace crouch pitch >= 20°, got " + p.rRotX);
+        assertTrue(p.rRotX - p.lRotX >= 38.0, "Expected wide tactical crouch split >= 38°, got " + (p.rRotX - p.lRotX));
+        // Outward tactical toe turn & stance width
+        assertTrue(p.lRotY < -6.0 && p.rRotY > 10.0, "Expected outward foot yaw, got L=" + p.lRotY + " R=" + p.rRotY);
+        assertTrue(p.lx > 0.35 && p.rx < -0.45, "Expected widened crouched base, got lx=" + p.lx + " rx=" + p.rx);
+
+        // Grounded foot contact check across full crouch-idle breathing cycle
+        LegPose sample = new LegPose();
+        double minLeftPitch = 999.0;
+        double maxLeftPitch = -999.0;
+        for (int i = 0; i < 60; i++) {
+            LegMotionLibrary.sampleCrouchIdleInto(i / 60.0, sample);
+            double leftFootY = LegMovementKinematics.CROUCH_LEG_BASE_Y + sample.ly
+                    + 12.0 * Math.cos(Math.toRadians(sample.lRotX));
+            double rightFootY = LegMovementKinematics.CROUCH_LEG_BASE_Y + sample.ry
+                    + 12.0 * Math.cos(Math.toRadians(sample.rRotX));
+            assertTrue(leftFootY >= 23.6 && leftFootY <= 24.2,
+                    "Left crouch foot detached from floor: y=" + leftFootY);
+            assertTrue(rightFootY >= 23.6 && rightFootY <= 24.2,
+                    "Right crouch foot detached from floor: y=" + rightFootY);
+            minLeftPitch = Math.min(minLeftPitch, sample.lRotX);
+            maxLeftPitch = Math.max(maxLeftPitch, sample.lRotX);
+        }
+        // Subtle alive breathing variation
+        assertTrue((maxLeftPitch - minLeftPitch) >= 2.0,
+                "Expected subtle crouch-idle breathing sway, got range=" + (maxLeftPitch - minLeftPitch));
+
+        // Phase wrap continuity for crouch idle
+        LegPose start = new LegPose();
+        LegPose end = new LegPose();
+        LegMotionLibrary.sampleCrouchIdleInto(0.0, start);
+        LegMotionLibrary.sampleCrouchIdleInto(0.99999, end);
+        assertEquals(start.lRotX, end.lRotX, 5.0E-2);
+        assertEquals(start.rRotX, end.rRotX, 5.0E-2);
+    }
+
+    @Test
+    void crouchWalkForwardAndEightWayRemainExpressiveEvenAtLegacyScale() {
+        LegMovementKinematics.Tuning tuning = LegMovementKinematics.Tuning.defaults();
+        tuning.crouchStrideScale = 0.7; // Matches stale user TOML value
+        LegMovementKinematics.ContextFlags ctx = new LegMovementKinematics.ContextFlags();
+        ctx.crouching = true;
+
+        LegMovementKinematics.PlayerLegState state = new LegMovementKinematics.PlayerLegState(1L, 2L, 0, 0.0, 0.0);
+        double z = 0.0;
+        for (int t = 0; t < 4; t++) {
+            z += 0.06;
+            state.recordTickPosition(0.0, z);
+        }
+        for (int f = 0; f < 40; f++) {
+            LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 0.0, 1.0 / 60.0);
+        }
+        double minL = 999.0;
+        double maxL = -999.0;
+        double minR = 999.0;
+        double maxR = -999.0;
+        for (int f = 0; f < 120; f++) {
+            LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 0.0, 1.0 / 60.0);
+            LegPose p = state.smoothedPose();
+            minL = Math.min(minL, p.lRotX);
+            maxL = Math.max(maxL, p.lRotX);
+            minR = Math.min(minR, p.rRotX);
+            maxR = Math.max(maxR, p.rRotX);
+        }
+        double leftSpan = maxL - minL;
+        double rightSpan = maxR - minR;
+        // Old stiff crouch walk at 0.7 had only 24.9° / 27.6° span; new crouch gait is >= 34°
+        assertTrue(leftSpan >= 34.0, "Expected expressive crouch-walk left swing span >= 34°, got " + leftSpan);
+        assertTrue(rightSpan >= 34.0, "Expected expressive crouch-walk right swing span >= 34°, got " + rightSpan);
     }
 }

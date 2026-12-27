@@ -20,10 +20,6 @@ import net.minecraftforge.fml.event.config.ModConfigEvent.Reloading;
 import net.minecraftforge.fml.loading.FMLPaths;
 import org.mods.gd656peek.compat.parcool.ParCoolCompat;
 
-@EventBusSubscriber(
-    modid = "katuria_tacz_opt",
-    bus = Bus.MOD
-)
 public final class ServerConfig {
     private static final Builder BUILDER = new Builder();
 
@@ -42,6 +38,9 @@ public final class ServerConfig {
     public static final DoubleValue PEEK_DURATION_SECONDS_CONFIG = BUILDER
         .comment("服务端侧头最小时长下限（秒），防止多人服零延迟瞬移")
         .defineInRange("peekDurationSeconds", 0.05, 0.0, 5.0);
+    private static final DoubleValue PEEK_WEIGHT_STRENGTH = BUILDER
+        .comment("Equipped gun weight effect on lean-in and side switches. 0 = off, 1 = normal.")
+        .defineInRange("peekWeightStrength", 1.0, 0.0, 2.0);
     public static final DoubleValue PEEK_INTERVAL_SECONDS_CONFIG = BUILDER
         .comment("侧头按键冷却时间（秒），0 为无冷却")
         .defineInRange("peekIntervalSeconds", 0.0, 0.0, 5.0);
@@ -110,6 +109,7 @@ public final class ServerConfig {
     public static double crouchOffsetMultiplier = 0.85;
     public static double proneOffsetMultiplier = 0.40;
     public static double peekDurationSeconds = 0.05;
+    public static double peekWeightStrength = 1.0;
     public static double peekIntervalSeconds = 0.0;
     public static boolean bypassCooldownOnDirectionSwitch = true;
     public static boolean keyPeekEnabled = true;
@@ -137,6 +137,7 @@ public final class ServerConfig {
         crouchOffsetMultiplier = CROUCH_OFFSET_MULTIPLIER_CONFIG.get();
         proneOffsetMultiplier = PRONE_OFFSET_MULTIPLIER_CONFIG.get();
         peekDurationSeconds = PEEK_DURATION_SECONDS_CONFIG.get();
+        peekWeightStrength = PEEK_WEIGHT_STRENGTH.get();
         peekIntervalSeconds = PEEK_INTERVAL_SECONDS_CONFIG.get();
         bypassCooldownOnDirectionSwitch = BYPASS_COOLDOWN_ON_DIRECTION_SWITCH_CONFIG.get();
         keyPeekEnabled = KEY_PEEK_ENABLED_CONFIG.get();
@@ -165,6 +166,7 @@ public final class ServerConfig {
                 CROUCH_OFFSET_MULTIPLIER_CONFIG.set(crouchOffsetMultiplier);
                 PRONE_OFFSET_MULTIPLIER_CONFIG.set(proneOffsetMultiplier);
                 PEEK_DURATION_SECONDS_CONFIG.set(peekDurationSeconds);
+                PEEK_WEIGHT_STRENGTH.set(peekWeightStrength);
                 PEEK_INTERVAL_SECONDS_CONFIG.set(peekIntervalSeconds);
                 BYPASS_COOLDOWN_ON_DIRECTION_SWITCH_CONFIG.set(bypassCooldownOnDirectionSwitch);
                 KEY_PEEK_ENABLED_CONFIG.set(keyPeekEnabled);
@@ -205,6 +207,7 @@ public final class ServerConfig {
                 file.set("crouchOffsetMultiplier", crouchOffsetMultiplier);
                 file.set("proneOffsetMultiplier", proneOffsetMultiplier);
                 file.set("peekDurationSeconds", peekDurationSeconds);
+                file.set("peekWeightStrength", peekWeightStrength);
                 file.set("peekIntervalSeconds", peekIntervalSeconds);
                 file.set("bypassCooldownOnDirectionSwitch", bypassCooldownOnDirectionSwitch);
                 file.set("keyPeekEnabled", keyPeekEnabled);
@@ -235,6 +238,7 @@ public final class ServerConfig {
             (float) crouchOffsetMultiplier,
             (float) proneOffsetMultiplier,
             (float) peekDurationSeconds,
+            (float) peekWeightStrength,
             (float) peekIntervalSeconds,
             bypassCooldownOnDirectionSwitch,
             keyPeekEnabled,
@@ -304,6 +308,7 @@ public final class ServerConfig {
                 crouchOffsetMultiplier = readDouble(file, "crouchOffsetMultiplier", crouchOffsetMultiplier, 0.0, 1.5);
                 proneOffsetMultiplier = readDouble(file, "proneOffsetMultiplier", proneOffsetMultiplier, 0.0, 1.5);
                 peekDurationSeconds = readDouble(file, "peekDurationSeconds", peekDurationSeconds, 0.0, 5.0);
+                peekWeightStrength = readDouble(file, "peekWeightStrength", peekWeightStrength, 0, 2);
                 peekIntervalSeconds = readDouble(file, "peekIntervalSeconds", peekIntervalSeconds, 0.0, 5.0);
                 bypassCooldownOnDirectionSwitch = readBool(file, "bypassCooldownOnDirectionSwitch", bypassCooldownOnDirectionSwitch);
                 keyPeekEnabled = readBool(file, "keyPeekEnabled", keyPeekEnabled);
@@ -381,6 +386,7 @@ public final class ServerConfig {
         public final float crouchOffsetMultiplier;
         public final float proneOffsetMultiplier;
         public final float peekDurationSeconds;
+        public final float peekWeightStrength;
         public final float peekIntervalSeconds;
         public final boolean bypassCooldownOnDirectionSwitch;
         public final boolean keyPeekEnabled;
@@ -405,6 +411,7 @@ public final class ServerConfig {
             float crouchOffsetMultiplier,
             float proneOffsetMultiplier,
             float peekDurationSeconds,
+            float peekWeightStrength,
             float peekIntervalSeconds,
             boolean bypassCooldownOnDirectionSwitch,
             boolean keyPeekEnabled,
@@ -428,6 +435,8 @@ public final class ServerConfig {
             this.crouchOffsetMultiplier = Math.max(0.0F, crouchOffsetMultiplier);
             this.proneOffsetMultiplier = Math.max(0.0F, proneOffsetMultiplier);
             this.peekDurationSeconds = Math.max(0.0F, peekDurationSeconds);
+            this.peekWeightStrength = Float.isFinite(peekWeightStrength)
+                ? Math.max(0, Math.min(2, peekWeightStrength)) : 0;
             this.peekIntervalSeconds = Math.max(0.0F, peekIntervalSeconds);
             this.bypassCooldownOnDirectionSwitch = bypassCooldownOnDirectionSwitch;
             this.keyPeekEnabled = keyPeekEnabled;
@@ -458,6 +467,7 @@ public final class ServerConfig {
                 0.85F,
                 0.40F,
                 0.05F,
+                1.0F,
                 0.0F,
                 true,
                 true,
@@ -501,7 +511,7 @@ public final class ServerConfig {
         }
 
         @SubscribeEvent
-        static void onLoad(ModConfigEvent event) {
+        static void onLoad(ModConfigEvent.Loading event) {
             if (event.getConfig().getSpec() == ServerConfig.SPEC) {
                 ServerConfig.bake();
             }

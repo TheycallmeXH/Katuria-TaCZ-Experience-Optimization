@@ -1,5 +1,6 @@
 package org.mods.gd656peek.client;
 
+import com.katuria.taczopt.GunWeight;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -96,6 +97,7 @@ public final class PeekHandler {
     // Target state
     private static int targetDirection = 0;
     private static float targetLeanScale = 0.0F;
+    private static float weightScale = 1.0F;
     private static float targetLeanFactor = 0.0F;
     private static float targetAngleDeg = 0.0F;
     private static float targetLateralOffset = 0.0F;
@@ -133,10 +135,7 @@ public final class PeekHandler {
     private static int autoPeekReleaseTicks = 0;
 
     // Network dedup state
-    private static float lastSentAngleDeg = Float.NaN;
-    private static float lastSentScale = Float.NaN;
-    private static int lastSentDirection = Integer.MIN_VALUE;
-    private static boolean lastSentAutomatic = false;
+    private static final InputSync INPUT_SYNC = new InputSync();
     private static int clientTicks = 0;
 
     // Synced server rules snapshot
@@ -144,6 +143,8 @@ public final class PeekHandler {
     private static Object lastClientLevel = null;
 
     // Smooth remote players
+    private static final PeekDynamics.Params REMOTE_PARAMS =
+        new PeekDynamics.Params(0.14F, 0.14F, 0.90F, 0.0F, 0.90F, 0.85F);
     private static final Map<UUID, RemotePeekState> REMOTE_STATES = new ConcurrentHashMap<>();
 
     private PeekHandler() {
@@ -154,10 +155,7 @@ public final class PeekHandler {
         reset();
         REMOTE_STATES.clear();
         serverSnapshot = ServerConfig.Snapshot.defaults();
-        lastSentAngleDeg = Float.NaN;
-        lastSentScale = Float.NaN;
-        lastSentDirection = Integer.MIN_VALUE;
-        lastSentAutomatic = false;
+        INPUT_SYNC.reset();
         lastClientLevel = null;
     }
 
@@ -199,7 +197,9 @@ public final class PeekHandler {
 
         updateDesiredPeekState(mc, player);
 
-        PeekDynamics.Params params = Config.buildDynamicsParams(serverSnapshot.peekDurationSeconds);
+        weightScale = targetDirection != 0 && serverSnapshot.peekWeightStrength > 0
+            ? GunWeight.peekDuration(GunWeight.equipped(player), serverSnapshot.peekWeightStrength) : 1.0F;
+        PeekDynamics.Params params = Config.buildDynamicsParams(serverSnapshot.peekDurationSeconds, weightScale);
         TICK_FACTOR_CHANNEL.step(targetLeanFactor, TICK_DURATION_SECONDS, params);
         float desiredOffset = TICK_OFFSET_CHANNEL.step(targetLateralOffset, TICK_DURATION_SECONDS, params);
 
@@ -548,6 +548,7 @@ public final class PeekHandler {
     }
 
     private static void reset() {
+        weightScale = 1.0F;
         INPUT_CONTROLLER.reset();
         OFFSET_CONTROLLER.reset();
         TICK_FACTOR_CHANNEL.reset();
@@ -582,47 +583,52 @@ public final class PeekHandler {
         if (mc.getConnection() == null) {
             return;
         }
-        if (shouldSendState()) {
+        if (INPUT_SYNC.update(clientTicks, targetDirection, targetAutomatic, targetAngleDeg, targetLeanScale)) {
             PeekNetworking.sendPeekInput(targetAngleDeg, targetDirection, targetAutomatic, targetLeanScale);
-            lastSentAngleDeg = targetAngleDeg;
-            lastSentScale = targetLeanScale;
-            lastSentDirection = targetDirection;
-            lastSentAutomatic = targetAutomatic;
         }
     }
 
-    private static boolean shouldSendState() {
-        if (Float.isNaN(lastSentAngleDeg) || Float.isNaN(lastSentScale) || lastSentDirection == Integer.MIN_VALUE) {
+    static final class InputSync {
+        private int direction = Integer.MIN_VALUE;
+        private boolean automatic;
+        private float angle;
+        private float scale;
+
+        void reset() {
+            direction = Integer.MIN_VALUE;
+        }
+
+        boolean update(int tick, int nextDirection, boolean nextAutomatic, float nextAngle, float nextScale) {
+            if (direction == nextDirection && automatic == nextAutomatic
+                && Math.abs(angle - nextAngle) <= 0.05F && Math.abs(scale - nextScale) <= 0.03F
+                && (nextDirection == 0 || tick % 10 != 0)) {
+                return false;
+            }
+            direction = nextDirection;
+            automatic = nextAutomatic;
+            angle = nextAngle;
+            scale = nextScale;
             return true;
         }
-        if (Math.abs(lastSentAngleDeg - targetAngleDeg) > 0.05F) {
-            return true;
-        }
-        if (Math.abs(lastSentScale - targetLeanScale) > 0.03F) {
-            return true;
-        }
-        return lastSentDirection != targetDirection
-            || lastSentAutomatic != targetAutomatic
-            || clientTicks % 10 == 0;
     }
 
     private static void tickRemoteStates() {
         if (REMOTE_STATES.isEmpty()) {
             return;
         }
-        PeekDynamics.Params remoteParams = new PeekDynamics.Params(
-            0.14F,
-            0.14F,
-            0.90F,
-            0.0F,
-            0.90F,
-            0.85F
-        );
-        for (RemotePeekState state : REMOTE_STATES.values()) {
+        var states = REMOTE_STATES.values().iterator();
+        while (states.hasNext()) {
+            RemotePeekState state = states.next();
             state.prevAngleDeg = state.angleChannel.value();
             state.prevLateralOffset = state.offsetChannel.value();
-            state.angleChannel.step(state.targetAngleDeg, TICK_DURATION_SECONDS, remoteParams);
-            state.offsetChannel.step(state.targetLateralOffset, TICK_DURATION_SECONDS, remoteParams);
+            // Keep the last interpolation frame before dropping a released player.
+            if (state.targetAngleDeg == 0.0F && state.targetLateralOffset == 0.0F
+                && state.angleChannel.isSettledAt(0.0F) && state.offsetChannel.isSettledAt(0.0F)) {
+                states.remove();
+                continue;
+            }
+            state.angleChannel.step(state.targetAngleDeg, TICK_DURATION_SECONDS, REMOTE_PARAMS);
+            state.offsetChannel.step(state.targetLateralOffset, TICK_DURATION_SECONDS, REMOTE_PARAMS);
         }
     }
 
@@ -652,7 +658,7 @@ public final class PeekHandler {
 
         // Step high-refresh visual channels strictly ONCE per rendered frame
         if (Config.frameRateIndependentVisual) {
-            PeekDynamics.Params params = Config.buildDynamicsParams(serverSnapshot.peekDurationSeconds);
+            PeekDynamics.Params params = Config.buildDynamicsParams(serverSnapshot.peekDurationSeconds, weightScale);
             VISUAL_FACTOR_CHANNEL.step(targetLeanFactor, dt, params);
         }
         VISUAL_POSTURE_ROLL_CHANNEL.step(postureRollMultiplier(lastPosture), dt, POSTURE_SMOOTH_PARAMS);
@@ -937,33 +943,42 @@ public final class PeekHandler {
             return;
         }
         Player target = evt.getEntity();
-        if (mc.options.getCameraType().isFirstPerson()
-            && !ExternalModCompat.isShoulderSurfingThirdPerson()
-            && target == mc.player) {
+        float partial = evt.getPartialTick();
+        float interpolatedAngle = getRenderAngleForPlayer(target, partial);
+        if (Math.abs(interpolatedAngle) <= 0.05F) {
             return;
         }
-        if (ParCoolCompat.isPlayingBlockingAnimation(target)) {
+        if (target == mc.player && mc.options.getCameraType().isFirstPerson()
+            && !ExternalModCompat.isShoulderSurfingThirdPerson()) {
+            return;
+        }
+        var state = PeekRestrictions.PlayerStateSnapshot.capture(target);
+        if (state.isBlockingParkourAction() || ParCoolCompat.hasBlockingParkourAnimation(target, state.parcool)) {
+            return;
+        }
+        float bodyYaw = Mth.rotLerp(partial, target.yBodyRotO, target.yBodyRot);
+        PoseStack pose = evt.getPoseStack();
+        if (state.isLandProne()) {
+            // Roll in world space about the prone chest before vanilla pitches the model.
+            // This also moves the third-person weapon when a gun animation owns both arms.
+            float offset = getRenderOffsetForPlayer(target, partial);
+            float shift = Mth.clamp(offset * (serverSnapshot.keepFeetStationary ? 0.55F : 0.22F), -0.23F, 0.23F);
+            pose.mulPose(Axis.YP.rotationDegrees(-bodyYaw));
+            pose.translate(shift, 0.26F, 0.0F);
+            pose.mulPose(Axis.ZP.rotationDegrees(Mth.clamp(interpolatedAngle * 0.65F, -12F, 12F)));
+            pose.translate(0.0F, -0.26F, 0.0F);
+            pose.mulPose(Axis.YP.rotationDegrees(bodyYaw));
             return;
         }
         if (serverSnapshot.betterPeekModelEnabled && PlayerAnimatorBridge.shouldSuppressLegacyTransform(target)) {
             return;
         }
 
-        float partial = evt.getPartialTick();
-        float interpolatedAngle = getRenderAngleForPlayer(target, partial);
-        if (Math.abs(interpolatedAngle) <= 0.05F) {
-            return;
-        }
-
-        float bodyYaw = Mth.lerp(partial, target.yBodyRotO, target.yBodyRot);
-        PoseStack pose = evt.getPoseStack();
         pose.mulPose(Axis.YP.rotationDegrees(-bodyYaw));
         pose.mulPose(Axis.ZP.rotationDegrees(interpolatedAngle));
         float maxAbs = (float) Math.max(1.0, Config.thirdPersonLeanAngle);
         float ratio = Mth.clamp(interpolatedAngle / maxAbs, -1.5F, 1.5F);
-        float shift = PeekRestrictions.resolvePosture(target) == PeekRestrictions.PeekPosture.PRONE
-            ? 0.05F * ratio
-            : 0.15F * ratio;
+        float shift = 0.15F * ratio;
         pose.translate(shift, 0.0F, 0.0F);
         pose.mulPose(Axis.YP.rotationDegrees(bodyYaw));
     }
@@ -1076,7 +1091,12 @@ public final class PeekHandler {
     }
 
     public static void updateRemotePeekState(UUID playerId, float angleDeg, float lateralOffset) {
-        RemotePeekState state = REMOTE_STATES.computeIfAbsent(playerId, ignored -> new RemotePeekState());
+        RemotePeekState state = angleDeg == 0.0F && lateralOffset == 0.0F
+            ? REMOTE_STATES.get(playerId)
+            : REMOTE_STATES.computeIfAbsent(playerId, ignored -> new RemotePeekState());
+        if (state == null) {
+            return;
+        }
         state.targetAngleDeg = angleDeg;
         state.targetLateralOffset = lateralOffset;
         state.lastUpdateMs = System.currentTimeMillis();

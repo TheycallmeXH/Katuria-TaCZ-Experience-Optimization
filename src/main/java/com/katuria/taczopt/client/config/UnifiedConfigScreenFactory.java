@@ -5,6 +5,9 @@ import com.katuria.taczopt.animation.door.DoorAnimationConfig;
 import com.katuria.taczopt.animation.door.DoorInteractionGlobalState;
 import com.katuria.taczopt.animation.door.DoorInteractionNetwork;
 import com.katuria.taczopt.animation.legs.LegMovementConfig;
+import com.katuria.taczopt.muzzle.MuzzleHeatConfig;
+import com.katuria.taczopt.muzzle.MuzzleHeatProfile;
+import com.katuria.taczopt.muzzle.MuzzleHeatSettings;
 import com.katuria.taczopt.recoil.RecoilCurveConfig;
 import com.katuria.taczopt.recoil.RecoilCurvePreset;
 import com.katuria.taczopt.recoil.RecoilCurveRuntime;
@@ -38,8 +41,10 @@ import org.mods.gd656peek.compat.parcool.ParCoolCompat;
 import org.mods.gd656peek.server.PeekServerRuntime;
 
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Unified, human-centered 7-tab Cloth Config screen for
@@ -72,10 +77,12 @@ public final class UnifiedConfigScreenFactory {
                 .setTitle(Component.translatable("config.katuria_tacz_opt.title"));
         ConfigEntryBuilder entry = builder.entryBuilder();
 
+        MuzzleHeatDraft muzzleHeatDraft = MuzzleHeatDraft.captureCurrent();
+
         buildCrosshairAndIndicatorTab(builder, entry);
         buildRefitUiTab(builder, entry);
         buildPeekFeelTab(builder, entry);
-        buildRecoilCurvesTab(builder, entry);
+        buildRecoilCurvesTab(builder, entry, muzzleHeatDraft);
         buildTacticalAnimationsTab(builder, entry);
         buildCameraAndSynergyTab(builder, entry);
         buildServerRulesTab(builder, entry, remoteMultiplayer, displayServer);
@@ -92,6 +99,7 @@ public final class UnifiedConfigScreenFactory {
 
             Config.saveToSpecAndBake();
             RecoilCurveConfig.saveToSpecAndBake();
+            muzzleHeatDraft.saveToConfig();
             LegMovementConfig.saveToSpecAndBake();
             RunBrakeConfig.saveToSpecAndBake();
             DoorAnimationConfig.saveClientToSpecAndBake();
@@ -898,7 +906,8 @@ public final class UnifiedConfigScreenFactory {
     // =========================================================================
     // Tab 4: Recoil Curves (Integrated & Optimized TaCZ FPS Recoil Curves)
     // =========================================================================
-    private static void buildRecoilCurvesTab(ConfigBuilder builder, ConfigEntryBuilder entry) {
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void buildRecoilCurvesTab(ConfigBuilder builder, ConfigEntryBuilder entry, MuzzleHeatDraft muzzleHeatDraft) {
         ConfigCategory tab = builder.getOrCreateCategory(Component.translatable("config.katuria_tacz_opt.tab.recoil"));
 
         if (RecoilCurveRuntime.isStandaloneFpsCurveLoaded()) {
@@ -1022,6 +1031,92 @@ public final class UnifiedConfigScreenFactory {
                     .build());
         }
         tab.addEntry(modeSub.build());
+
+        // Sub: Heated Muzzle Glow
+        SubCategoryBuilder muzzleSub = entry.startSubCategory(
+                Component.translatable("config.katuria_tacz_opt.sub.muzzle_heat")
+        ).setExpanded(true);
+        muzzleSub.add(entry.startBooleanToggle(
+                        Component.translatable("config.katuria_tacz_opt.muzzle.enabled"),
+                        muzzleHeatDraft.enabled)
+                .setDefaultValue(MuzzleHeatSettings.DEFAULT_ENABLED)
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.muzzle.enabled.desc"))
+                .setSaveConsumer(v -> muzzleHeatDraft.enabled = v)
+                .build());
+        muzzleSub.add(entry.startDoubleField(
+                        Component.translatable("config.katuria_tacz_opt.muzzle.brightness"),
+                        muzzleHeatDraft.brightness)
+                .setDefaultValue(MuzzleHeatSettings.DEFAULT_BRIGHTNESS)
+                .setMin(MuzzleHeatSettings.MIN_BRIGHTNESS)
+                .setMax(MuzzleHeatSettings.MAX_BRIGHTNESS)
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.muzzle.brightness.desc"))
+                .setSaveConsumer(v -> muzzleHeatDraft.brightness = v)
+                .build());
+        muzzleSub.add(entry.startDoubleField(
+                        Component.translatable("config.katuria_tacz_opt.muzzle.cooling_grace"),
+                        muzzleHeatDraft.coolingGraceSeconds)
+                .setDefaultValue(MuzzleHeatSettings.DEFAULT_COOLING_GRACE_SECONDS)
+                .setMin(MuzzleHeatSettings.MIN_COOLING_GRACE_SECONDS)
+                .setMax(MuzzleHeatSettings.MAX_COOLING_GRACE_SECONDS)
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.muzzle.cooling_grace.desc"))
+                .setSaveConsumer(v -> muzzleHeatDraft.coolingGraceSeconds = v)
+                .build());
+        muzzleSub.add(entry.startStrList(
+                        Component.translatable("config.katuria_tacz_opt.muzzle.gun_overrides"),
+                        new ArrayList<>(muzzleHeatDraft.gunOverrides))
+                .setDefaultValue(List.of())
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.muzzle.gun_overrides.desc"))
+                .setSaveConsumer(list -> muzzleHeatDraft.gunOverrides = list != null ? new ArrayList<>(list) : new ArrayList<>())
+                .build());
+
+        List<AbstractConfigListEntry<?>> muzzleClassEntries = new ArrayList<>();
+        for (Map.Entry<RecoilWeaponKind, MuzzleHeatProfile> classEntry : MuzzleHeatSettings.defaultClassProfiles().entrySet()) {
+            RecoilWeaponKind kind = classEntry.getKey();
+            MuzzleHeatProfile def = classEntry.getValue();
+            MuzzleHeatDraft.ClassDraft draft = muzzleHeatDraft.classProfiles.get(kind);
+            if (draft == null) {
+                continue;
+            }
+            List<AbstractConfigListEntry<?>> perClass = new ArrayList<>();
+            perClass.add(entry.startIntField(
+                            Component.translatable("config.katuria_tacz_opt.muzzle.red_start_shots"),
+                            draft.redStartShots)
+                    .setDefaultValue(def.redStartShots())
+                    .setMin(MuzzleHeatConfig.MIN_RED_START_SHOTS)
+                    .setMax(MuzzleHeatConfig.MAX_RED_START_SHOTS)
+                    .setTooltip(Component.translatable("config.katuria_tacz_opt.muzzle.red_start_shots.desc"))
+                    .setSaveConsumer(v -> draft.redStartShots = v)
+                    .build());
+            perClass.add(entry.startIntField(
+                            Component.translatable("config.katuria_tacz_opt.muzzle.peak_shots"),
+                            draft.peakShots)
+                    .setDefaultValue(def.peakShots())
+                    .setMin(MuzzleHeatConfig.MIN_PEAK_SHOTS)
+                    .setMax(MuzzleHeatConfig.MAX_PEAK_SHOTS)
+                    .setTooltip(Component.translatable("config.katuria_tacz_opt.muzzle.peak_shots.desc"))
+                    .setSaveConsumer(v -> draft.peakShots = v)
+                    .build());
+            perClass.add(entry.startDoubleField(
+                            Component.translatable("config.katuria_tacz_opt.muzzle.cooldown_seconds"),
+                            draft.coolDownSeconds)
+                    .setDefaultValue(def.coolDownSeconds())
+                    .setMin(MuzzleHeatConfig.MIN_COOLDOWN_SECONDS)
+                    .setMax(MuzzleHeatConfig.MAX_COOLDOWN_SECONDS)
+                    .setTooltip(Component.translatable("config.katuria_tacz_opt.muzzle.cooldown_seconds.desc"))
+                    .setSaveConsumer(v -> draft.coolDownSeconds = v)
+                    .build());
+            muzzleClassEntries.add(entry.startSubCategory(
+                            Component.translatable("config.katuria_tacz_opt.recoil.class." + kind.configKey()),
+                            (List<AbstractConfigListEntry>) (List<?>) perClass)
+                    .setExpanded(false)
+                    .build());
+        }
+        muzzleSub.add(entry.startSubCategory(
+                        Component.translatable("config.katuria_tacz_opt.sub.muzzle_heat_classes"),
+                        (List<AbstractConfigListEntry>) (List<?>) muzzleClassEntries)
+                .setExpanded(false)
+                .build());
+        tab.addEntry(muzzleSub.build());
     }
 
     // =========================================================================
@@ -1091,6 +1186,13 @@ public final class UnifiedConfigScreenFactory {
                 .setTooltip(Component.translatable("config.katuria_tacz_opt.leg.diagonal_blending.desc"))
                 .setSaveConsumer(v -> LegMovementConfig.continuousDiagonalBlending = v)
                 .build());
+        legSub.add(entry.startBooleanToggle(
+                        Component.translatable("config.katuria_tacz_opt.leg.enable_in_place_turn_step"),
+                        LegMovementConfig.enableInPlaceTurnStep)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.leg.enable_in_place_turn_step.desc"))
+                .setSaveConsumer(v -> LegMovementConfig.enableInPlaceTurnStep = v)
+                .build());
 
         List<AbstractConfigListEntry<?>> legTuning = new ArrayList<>();
         legTuning.add(entry.startDoubleField(
@@ -1128,6 +1230,13 @@ public final class UnifiedConfigScreenFactory {
                 .setTooltip(Component.translatable("config.katuria_tacz_opt.leg.sprint_stride_scale.desc"))
                 .setSaveConsumer(v -> LegMovementConfig.sprintStrideScale = v)
                 .build());
+        legTuning.add(entry.startDoubleField(
+                        Component.translatable("config.katuria_tacz_opt.leg.turn_step_threshold_deg"),
+                        LegMovementConfig.turnStepThresholdDeg)
+                .setDefaultValue(30.0).setMin(15.0).setMax(60.0)
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.leg.turn_step_threshold_deg.desc"))
+                .setSaveConsumer(v -> LegMovementConfig.turnStepThresholdDeg = v)
+                .build());
         legSub.add(entry.startSubCategory(
                         Component.translatable("config.katuria_tacz_opt.sub.leg_tuning"),
                         (List<AbstractConfigListEntry>) (List<?>) legTuning)
@@ -1152,6 +1261,20 @@ public final class UnifiedConfigScreenFactory {
                 .setDefaultValue(true)
                 .setTooltip(Component.translatable("config.katuria_tacz_opt.brake.only_gun.desc"))
                 .setSaveConsumer(v -> RunBrakeConfig.onlyWhenHoldingGun = v)
+                .build());
+        brakeSub.add(entry.startBooleanToggle(
+                        Component.translatable("config.katuria_tacz_opt.brake.vanilla_sprint"),
+                        RunBrakeConfig.enableVanillaSprint)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.brake.vanilla_sprint.desc"))
+                .setSaveConsumer(v -> RunBrakeConfig.enableVanillaSprint = v)
+                .build());
+        brakeSub.add(entry.startBooleanToggle(
+                        Component.translatable("config.katuria_tacz_opt.brake.parcool_fast_run"),
+                        RunBrakeConfig.enableParCoolFastRun)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.brake.parcool_fast_run.desc"))
+                .setSaveConsumer(v -> RunBrakeConfig.enableParCoolFastRun = v)
                 .build());
         brakeSub.add(entry.startBooleanToggle(
                         Component.translatable("config.katuria_tacz_opt.brake.root_lean"),
@@ -1497,6 +1620,58 @@ public final class UnifiedConfigScreenFactory {
                 .setSaveConsumer(CompatConfig.gd656PlaySoundWhenIconHidden::set)
                 .build());
         tab.addEntry(gdSub.build());
+
+        // Sub: HandyCam Synergy (Sustained ADS Arm Fatigue)
+        String fatigueKey = "config.katuria_tacz_opt.recoil.fatigue";
+        SubCategoryBuilder handyCamSub = entry.startSubCategory(
+                Component.translatable("config.katuria_tacz_opt.sub.handycam")
+        ).setExpanded(true);
+        handyCamSub.add(entry.startBooleanToggle(
+                        Component.translatable(fatigueKey + ".enabled"),
+                        RecoilCurveConfig.fatigueEnabled)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable(fatigueKey + ".desc"))
+                .setSaveConsumer(v -> RecoilCurveConfig.fatigueEnabled = v)
+                .build());
+        handyCamSub.add(entry.startDoubleField(
+                        Component.translatable(fatigueKey + ".strength"),
+                        RecoilCurveConfig.fatigueStrength)
+                .setDefaultValue(1.0).setMin(0.0).setMax(2.0)
+                .setSaveConsumer(v -> RecoilCurveConfig.fatigueStrength = v)
+                .build());
+        handyCamSub.add(entry.startDoubleField(
+                        Component.translatable(fatigueKey + ".frequency_scale"),
+                        RecoilCurveConfig.fatigueFrequencyScale)
+                .setDefaultValue(1.0).setMin(0.2).setMax(1.5)
+                .setTooltip(Component.translatable(fatigueKey + ".frequency_scale.tooltip"))
+                .setSaveConsumer(v -> RecoilCurveConfig.fatigueFrequencyScale = v)
+                .build());
+        handyCamSub.add(entry.startDoubleField(
+                        Component.translatable(fatigueKey + ".weight"),
+                        RecoilCurveConfig.fatigueWeightStrength)
+                .setDefaultValue(1.0).setMin(0.0).setMax(2.0)
+                .setTooltip(Component.translatable(fatigueKey + ".weight.tooltip"))
+                .setSaveConsumer(v -> RecoilCurveConfig.fatigueWeightStrength = v)
+                .build());
+        handyCamSub.add(entry.startDoubleField(
+                        Component.translatable(fatigueKey + ".build"),
+                        RecoilCurveConfig.fatigueBuildSeconds)
+                .setDefaultValue(3.0).setMin(0.5).setMax(12.0)
+                .setSaveConsumer(v -> RecoilCurveConfig.fatigueBuildSeconds = v)
+                .build());
+        handyCamSub.add(entry.startDoubleField(
+                        Component.translatable(fatigueKey + ".recovery"),
+                        RecoilCurveConfig.fatigueRecoverySeconds)
+                .setDefaultValue(4.0).setMin(0.5).setMax(20.0)
+                .setSaveConsumer(v -> RecoilCurveConfig.fatigueRecoverySeconds = v)
+                .build());
+        handyCamSub.add(entry.startDoubleField(
+                        Component.translatable(fatigueKey + ".crouch"),
+                        RecoilCurveConfig.crouchEffort)
+                .setDefaultValue(0.75).setMin(0.0).setMax(1.0)
+                .setSaveConsumer(v -> RecoilCurveConfig.crouchEffort = v)
+                .build());
+        tab.addEntry(handyCamSub.build());
     }
 
     // =========================================================================
@@ -1611,6 +1786,11 @@ public final class UnifiedConfigScreenFactory {
                 .setTooltip(Component.translatable("gd656peek.config.peekDurationSeconds.tooltip"))
                 .setSaveConsumer(v -> ServerConfig.peekDurationSeconds = v)
                 .build());
+        advancedServer.add(entry.startDoubleField(Component.translatable("gd656peek.config.peekWeightStrength"), displayServer.peekWeightStrength)
+                .setDefaultValue(1.0).setMin(0.0).setMax(2.0)
+                .setTooltip(Component.translatable("gd656peek.config.peekWeightStrength.tooltip"))
+                .setSaveConsumer(v -> ServerConfig.peekWeightStrength = v)
+                .build());
         advancedServer.add(entry.startDoubleField(Component.translatable("gd656peek.config.peekIntervalSeconds"), displayServer.peekIntervalSeconds)
                 .setDefaultValue(0.0).setMin(0.0).setMax(5.0)
                 .setTooltip(Component.translatable("gd656peek.config.peekIntervalSeconds.tooltip"))
@@ -1693,5 +1873,69 @@ public final class UnifiedConfigScreenFactory {
                 .setEnumNameProvider(v -> Component.translatable("config.taczlabs.hud.crosshair." + v.name().toLowerCase(Locale.ROOT)))
                 .setSaveConsumer(configValue::set)
                 .build();
+    }
+
+    private static final class MuzzleHeatDraft {
+        static final class ClassDraft {
+            int redStartShots;
+            int peakShots;
+            double coolDownSeconds;
+
+            ClassDraft(int redStartShots, int peakShots, double coolDownSeconds) {
+                this.redStartShots = redStartShots;
+                this.peakShots = peakShots;
+                this.coolDownSeconds = coolDownSeconds;
+            }
+        }
+
+        boolean enabled;
+        double brightness;
+        double coolingGraceSeconds;
+        final EnumMap<RecoilWeaponKind, ClassDraft> classProfiles = new EnumMap<>(RecoilWeaponKind.class);
+        List<String> gunOverrides = new ArrayList<>();
+
+        static MuzzleHeatDraft captureCurrent() {
+            MuzzleHeatDraft draft = new MuzzleHeatDraft();
+            MuzzleHeatSettings current = MuzzleHeatConfig.settings();
+            draft.enabled = MuzzleHeatConfig.enabled;
+            draft.brightness = MuzzleHeatConfig.brightness;
+            draft.coolingGraceSeconds = MuzzleHeatConfig.coolingGraceSeconds;
+            for (Map.Entry<RecoilWeaponKind, MuzzleHeatProfile> entry : MuzzleHeatSettings.defaultClassProfiles().entrySet()) {
+                RecoilWeaponKind kind = entry.getKey();
+                MuzzleHeatProfile active = current.classProfiles().getOrDefault(kind, entry.getValue());
+                draft.classProfiles.put(kind, new ClassDraft(
+                        active.redStartShots(),
+                        active.peakShots(),
+                        active.coolDownSeconds()
+                ));
+            }
+            if (MuzzleHeatConfig.SPEC.isLoaded()) {
+                for (String s : MuzzleHeatConfig.GUN_OVERRIDES_CONFIG.get()) {
+                    if (s != null) {
+                        draft.gunOverrides.add(s);
+                    }
+                }
+            }
+            return draft;
+        }
+
+        void saveToConfig() {
+            EnumMap<RecoilWeaponKind, MuzzleHeatProfile> validated = new EnumMap<>(RecoilWeaponKind.class);
+            for (Map.Entry<RecoilWeaponKind, ClassDraft> entry : classProfiles.entrySet()) {
+                RecoilWeaponKind kind = entry.getKey();
+                ClassDraft cd = entry.getValue();
+                int red = Math.max(MuzzleHeatConfig.MIN_RED_START_SHOTS, Math.min(MuzzleHeatConfig.MAX_RED_START_SHOTS, cd.redStartShots));
+                int peak = Math.max(Math.max(MuzzleHeatConfig.MIN_PEAK_SHOTS, red + 1), Math.min(MuzzleHeatConfig.MAX_PEAK_SHOTS, cd.peakShots));
+                double cool = MuzzleHeatSettings.clampFinite(
+                        cd.coolDownSeconds,
+                        MuzzleHeatConfig.MIN_COOLDOWN_SECONDS,
+                        MuzzleHeatConfig.MAX_COOLDOWN_SECONDS,
+                        MuzzleHeatSettings.defaultProfileFor(kind).coolDownSeconds()
+                );
+                MuzzleHeatProfile profile = MuzzleHeatProfile.ofValidated(red, peak, cool);
+                validated.put(kind, profile != null ? profile : MuzzleHeatSettings.defaultProfileFor(kind));
+            }
+            MuzzleHeatConfig.saveToSpec(enabled, brightness, coolingGraceSeconds, validated, gunOverrides);
+        }
     }
 }

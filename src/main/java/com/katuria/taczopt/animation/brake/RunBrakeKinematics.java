@@ -59,6 +59,8 @@ public final class RunBrakeKinematics {
     public static final class Tuning {
         public boolean enabled;
         public boolean onlyWhenHoldingGun;
+        public boolean enableVanillaSprint = true;
+        public boolean enableParCoolFastRun = true;
         public boolean enableRootLean;
         public double brakeDurationSeconds;
         public double minSprintSecondsForBrake;
@@ -89,47 +91,25 @@ public final class RunBrakeKinematics {
         public static Tuning defaults() {
             return new Tuning(true, true, true, 0.62, 0.18, 1.00, 0.08, 0.14);
         }
+
+        public boolean allowsSprint(boolean parcool) {
+            return parcool ? enableParCoolFastRun : enableVanillaSprint;
+        }
     }
 
-    public static final class ContextFlags {
-        public boolean alive = true;
-        public boolean spectator;
-        public boolean riding;
-        public boolean swimming;
-        public boolean proneOrCrawling;
-        public boolean sleeping;
-        public boolean fallFlyingOrGliding;
-        public boolean onClimbable;
-        public boolean onGround = true;
-        public boolean crouching;
-        public boolean sprinting;
-        public boolean holdingGun = true;
+    public static final class ContextFlags extends LegMovementKinematics.ContextFlags {
         public boolean localPlayer = true;
         public boolean hasMovementIntent;
         public boolean aiming;
-        public boolean parcoolBlocking;
         public boolean parcoolCancellingSetupRotations;
-        public boolean taczTweaksSliding;
 
+        @Override
         public void resetDefaults() {
-            this.alive = true;
-            this.spectator = false;
-            this.riding = false;
-            this.swimming = false;
-            this.proneOrCrawling = false;
-            this.sleeping = false;
-            this.fallFlyingOrGliding = false;
-            this.onClimbable = false;
-            this.onGround = true;
-            this.crouching = false;
-            this.sprinting = false;
-            this.holdingGun = true;
+            super.resetDefaults();
             this.localPlayer = true;
             this.hasMovementIntent = false;
             this.aiming = false;
-            this.parcoolBlocking = false;
             this.parcoolCancellingSetupRotations = false;
-            this.taczTweaksSliding = false;
         }
     }
 
@@ -148,6 +128,9 @@ public final class RunBrakeKinematics {
         private Phase phase = Phase.IDLE;
         private BrakeFoot brakeFoot = BrakeFoot.NONE;
         private double sustainedSprintSeconds;
+        private boolean parcoolSprint;
+        private boolean hasEntryLegs;
+        private int brakeTicks;
         private double brakeProgress;
         private double entryBlendProgress = 1.0;
         private double legOverrideWeight;
@@ -243,6 +226,9 @@ public final class RunBrakeKinematics {
             this.phase = Phase.IDLE;
             this.brakeFoot = BrakeFoot.NONE;
             this.sustainedSprintSeconds = 0.0;
+            this.parcoolSprint = false;
+            this.hasEntryLegs = false;
+            this.brakeTicks = 0;
             this.brakeProgress = 0.0;
             this.entryBlendProgress = 1.0;
             this.legOverrideWeight = 0.0;
@@ -258,6 +244,10 @@ public final class RunBrakeKinematics {
 
         public Phase phase() {
             return this.phase;
+        }
+
+        public boolean parcoolSprint() {
+            return this.parcoolSprint;
         }
 
         public BrakeFoot brakeFoot() {
@@ -341,33 +331,28 @@ public final class RunBrakeKinematics {
 
         boolean movingFast = state.tickSpeed >= RUN_MIN_SPEED;
         boolean recentlySprinting = state.phase == Phase.SPRINTING && state.stationaryTicks < STATIONARY_CONFIRM_TICKS;
-        boolean activeSprint = ctx.sprinting && (movingFast || recentlySprinting) && !ctx.aiming;
-        if (ctx.localPlayer && !ctx.hasMovementIntent && state.phase == Phase.SPRINTING) {
-            activeSprint = false;
-        }
+        boolean running = (ctx.sprinting || ctx.parcoolFastRunning) && (movingFast || recentlySprinting)
+                && !ctx.aiming && (!ctx.localPlayer || ctx.hasMovementIntent);
+        boolean activeSprint = running && tuning.allowsSprint(ctx.parcoolFastRunning);
 
         // Handle active BRAKING state
         if (state.phase == Phase.BRAKING) {
             boolean syncedCancel = state.syncedCancelRequested;
-            if (syncedCancel || shouldInterruptBrake(state, ctx, movingFast)) {
+            if (syncedCancel || !tuning.allowsSprint(state.parcoolSprint) || shouldInterruptBrake(state, ctx, movingFast)) {
                 state.syncedCancelRequested = false;
                 NetworkEvent event = (ctx.localPlayer && !syncedCancel)
                         ? NetworkEvent.CANCEL
                         : NetworkEvent.NONE;
                 if (activeSprint) {
-                    enterSprinting(state);
+                    enterSprinting(state, ctx.parcoolFastRunning);
                 } else {
                     exitBrakeSmoothly(state);
                 }
                 return event;
             }
-            if (state.brakeProgress >= 1.0) {
-                state.phase = Phase.IDLE;
-                state.brakeFoot = BrakeFoot.NONE;
-                state.brakeProgress = 0.0;
-                state.legOverrideWeight = 0.0;
-                state.brakeSawStationary = false;
-                state.brakeResumeMovingTicks = 0;
+            // First-person and culled players may never receive setupAnim.
+            if (++state.brakeTicks * TICK_DT_SECONDS >= tuning.brakeDurationSeconds + TICK_DT_SECONDS) {
+                state.resetAll();
             }
             return NetworkEvent.NONE;
         }
@@ -375,8 +360,9 @@ public final class RunBrakeKinematics {
         // Handle SPRINTING state
         if (activeSprint) {
             if (state.phase != Phase.SPRINTING) {
-                enterSprinting(state);
+                enterSprinting(state, ctx.parcoolFastRunning);
             }
+            state.parcoolSprint = ctx.parcoolFastRunning;
             state.sustainedSprintSeconds = Math.min(10.0, state.sustainedSprintSeconds + TICK_DT_SECONDS);
             return NetworkEvent.NONE;
         }
@@ -384,9 +370,10 @@ public final class RunBrakeKinematics {
         // Exiting SPRINTING -> check whether to trigger BRAKING
         if (state.phase == Phase.SPRINTING) {
             boolean qualifiedSprint = state.sustainedSprintSeconds >= Math.max(0.0, tuning.minSprintSecondsForBrake);
-            if (qualifiedSprint && !ctx.aiming && shouldBeginBrake(state, ctx)) {
+            if (qualifiedSprint && !running && tuning.allowsSprint(state.parcoolSprint)
+                    && !ctx.aiming && shouldBeginBrake(state, ctx)) {
                 BrakeFoot foot = state.lastSprintLeftTrailing ? BrakeFoot.LEFT : BrakeFoot.RIGHT;
-                beginBrakeInternal(state, foot);
+                beginBrakeInternal(state, foot, latestLegPose != null);
                 if (ctx.localPlayer) {
                     return foot == BrakeFoot.LEFT ? NetworkEvent.START_LEFT : NetworkEvent.START_RIGHT;
                 }
@@ -420,7 +407,7 @@ public final class RunBrakeKinematics {
             }
             return;
         }
-        if (!isBaseContextAllowed(ctx, tuning) || ctx.aiming) {
+        if (!isBaseContextAllowed(ctx, tuning) || ctx.aiming || !tuning.allowsSprint(ctx.parcoolFastRunning)) {
             return;
         }
         if (latestLegPose != null) {
@@ -431,7 +418,8 @@ public final class RunBrakeKinematics {
         if (foot == BrakeFoot.NONE) {
             return;
         }
-        beginBrakeInternal(state, foot);
+        state.parcoolSprint = ctx.parcoolFastRunning;
+        beginBrakeInternal(state, foot, latestLegPose != null);
     }
 
     /**
@@ -446,7 +434,9 @@ public final class RunBrakeKinematics {
             double dtSeconds
     ) {
         if (!isBaseContextAllowed(ctx, tuning)) {
-            state.resetAll();
+            // Leave the transition to updateTick so a local interruption still sends CANCEL.
+            state.legOverrideWeight = 0.0;
+            state.rootWeight = 0.0;
             return;
         }
 
@@ -456,11 +446,10 @@ public final class RunBrakeKinematics {
 
         if (state.phase == Phase.BRAKING) {
             double duration = Math.max(0.20, tuning.brakeDurationSeconds);
-            if (clampedDt > 0.0) {
-                state.brakeProgress = Math.min(1.0, state.brakeProgress + clampedDt / duration);
-                double entryDuration = Math.max(0.02, tuning.entryBlendSeconds);
-                state.entryBlendProgress = Math.min(1.0, state.entryBlendProgress + clampedDt / entryDuration);
-            }
+            // Tick time catches up culled entities and frames slower than the render delta cap.
+            double elapsed = Math.max(state.brakeProgress * duration + clampedDt, state.brakeTicks * TICK_DT_SECONDS);
+            state.brakeProgress = Math.min(1.0, elapsed / duration);
+            state.entryBlendProgress = Math.min(1.0, elapsed / Math.max(0.02, tuning.entryBlendSeconds));
 
             RunBrakeMotionLibrary.sampleBrakeInto(state.brakeFoot, state.brakeProgress, state.targetPose);
             scaleBrakePose(state.targetPose, intensity);
@@ -473,10 +462,12 @@ public final class RunBrakeKinematics {
             }
 
             // Smoothly taper override weight down over the final 12% so handoff to GUN_IDLE is seamless
-            double tailFade = state.brakeProgress > 0.88
-                    ? Math.max(0.0, (1.0 - state.brakeProgress) / 0.12)
-                    : 1.0;
-            state.legOverrideWeight = smoothstep(tailFade);
+            double tailFade = (1.0 - state.brakeProgress) / (state.hasEntryLegs ? 0.12 : 0.35);
+            // When vanilla/ParCool owns the legs, fade in from the live model, not a zero pose.
+            if (!state.hasEntryLegs) {
+                state.currentPose.legs.copyFrom(state.targetPose.legs);
+            }
+            state.legOverrideWeight = smoothstep(tailFade) * (state.hasEntryLegs ? 1.0 : blendT);
             state.rootWeight = tuning.enableRootLean && !ctx.parcoolCancellingSetupRotations ? 1.0 : 0.0;
 
             if (state.brakeProgress >= 1.0) {
@@ -526,8 +517,9 @@ public final class RunBrakeKinematics {
         }
     }
 
-    private static void enterSprinting(PlayerBrakeState state) {
+    private static void enterSprinting(PlayerBrakeState state, boolean parcool) {
         state.phase = Phase.SPRINTING;
+        state.parcoolSprint = parcool;
         state.brakeFoot = BrakeFoot.NONE;
         state.brakeProgress = 0.0;
         state.legOverrideWeight = 0.0;
@@ -536,13 +528,16 @@ public final class RunBrakeKinematics {
         state.syncedCancelRequested = false;
     }
 
-    private static void beginBrakeInternal(PlayerBrakeState state, BrakeFoot foot) {
+    private static void beginBrakeInternal(PlayerBrakeState state, BrakeFoot foot, boolean hasEntryLegs) {
         state.entryPose.copyFrom(state.currentPose);
+        state.hasEntryLegs = hasEntryLegs;
+        state.brakeTicks = 0;
+        state.lastRenderNanos = 0L;
         state.phase = Phase.BRAKING;
         state.brakeFoot = foot;
         state.brakeProgress = 0.0;
         state.entryBlendProgress = 0.0;
-        state.legOverrideWeight = 1.0;
+        state.legOverrideWeight = hasEntryLegs ? 1.0 : 0.0;
         state.sustainedSprintSeconds = 0.0;
         state.syncedCancelRequested = false;
         state.brakeSawStationary = state.stationaryTicks > 0 || state.tickSpeed <= POSITION_IDLE_EPSILON;

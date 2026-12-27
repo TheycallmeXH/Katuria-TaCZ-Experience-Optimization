@@ -66,12 +66,12 @@ public final class RunBrakeNetwork {
     /**
      * Client-side request helper (no-op if channel is unregistered or disconnected).
      */
-    public static void sendBrakeRequestToServer(int mode) {
+    public static void sendBrakeRequestToServer(int mode, boolean parcoolSprint) {
         if (!registered || !isValidMode(mode)) {
             return;
         }
         try {
-            CHANNEL.sendToServer(new RunBrakeRequestPacket(mode));
+            CHANNEL.sendToServer(new RunBrakeRequestPacket(mode, parcoolSprint));
         } catch (Throwable ignored) {
         }
     }
@@ -94,7 +94,7 @@ public final class RunBrakeNetwork {
                 LAST_SERVER_BROADCAST_MS.put(sender.getUUID(), now);
                 CHANNEL.send(
                         PacketDistributor.TRACKING_ENTITY.with(() -> sender),
-                        new RunBrakeSyncPacket(sender.getId(), mode)
+                        new RunBrakeSyncPacket(sender.getId(), mode, packet.parcoolSprint())
                 );
             }
             if (LAST_SERVER_BROADCAST_MS.size() > 256) {
@@ -110,40 +110,47 @@ public final class RunBrakeNetwork {
     ) {
         NetworkEvent.Context ctx = contextSupplier.get();
         if (FMLEnvironment.dist.isClient() && isValidMode(packet.mode())) {
-            invokeClientBrakeSync(packet.entityId(), packet.mode());
+            invokeClientBrakeSync(packet.entityId(), packet.mode(), packet.parcoolSprint());
         }
         ctx.setPacketHandled(true);
     }
 
-    private static void invokeClientBrakeSync(int entityId, int mode) {
+    private static void invokeClientBrakeSync(int entityId, int mode, boolean parcoolSprint) {
         try {
             if (clientBrakeSyncMethod == null) {
                 Class<?> clazz = Class.forName("com.katuria.taczopt.animation.brake.RunBrakeController");
-                clientBrakeSyncMethod = clazz.getMethod("onRemoteBrakeSync", int.class, int.class);
+                clientBrakeSyncMethod = clazz.getMethod("onRemoteBrakeSync", int.class, int.class, boolean.class);
             }
-            clientBrakeSyncMethod.invoke(null, entityId, mode);
+            clientBrakeSyncMethod.invoke(null, entityId, mode, parcoolSprint);
         } catch (Throwable ignored) {
         }
     }
 
-    public record RunBrakeRequestPacket(int mode) {
+    // Protocol 1 extension: older packets end after mode; only FastRun needs an extra byte.
+    public record RunBrakeRequestPacket(int mode, boolean parcoolSprint) {
         public static void encode(RunBrakeRequestPacket packet, FriendlyByteBuf buf) {
             buf.writeByte(packet.mode);
+            if (packet.parcoolSprint) {
+                buf.writeBoolean(true);
+            }
         }
 
         public static RunBrakeRequestPacket decode(FriendlyByteBuf buf) {
-            return new RunBrakeRequestPacket(buf.readUnsignedByte());
+            return new RunBrakeRequestPacket(buf.readUnsignedByte(), buf.isReadable() && buf.readBoolean());
         }
     }
 
-    public record RunBrakeSyncPacket(int entityId, int mode) {
+    public record RunBrakeSyncPacket(int entityId, int mode, boolean parcoolSprint) {
         public static void encode(RunBrakeSyncPacket packet, FriendlyByteBuf buf) {
             buf.writeVarInt(packet.entityId);
             buf.writeByte(packet.mode);
+            if (packet.parcoolSprint) {
+                buf.writeBoolean(true);
+            }
         }
 
         public static RunBrakeSyncPacket decode(FriendlyByteBuf buf) {
-            return new RunBrakeSyncPacket(buf.readVarInt(), buf.readUnsignedByte());
+            return new RunBrakeSyncPacket(buf.readVarInt(), buf.readUnsignedByte(), buf.isReadable() && buf.readBoolean());
         }
     }
 }

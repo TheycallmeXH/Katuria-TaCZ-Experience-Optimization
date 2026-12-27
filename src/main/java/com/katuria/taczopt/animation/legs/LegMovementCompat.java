@@ -1,15 +1,22 @@
 package com.katuria.taczopt.animation.legs;
 
 import com.mojang.logging.LogUtils;
+import com.tacz.guns.config.sync.SyncConfig;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.lang.reflect.Method;
+import java.util.UUID;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.model.PlayerModel;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.eventbus.api.Event;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.fml.ModList;
 import org.mods.gd656peek.compat.other.ExternalModCompat;
 import org.mods.gd656peek.compat.parcool.ParCoolCompat;
@@ -39,6 +46,9 @@ public final class LegMovementCompat {
 
     private static volatile boolean initialized;
     private static boolean legacyTaaLoaded;
+    private static KeyMapping taczCrawl, advancedCrawl, parcoolCrawl;
+    private static KeyMapping[] knownKeys;
+    private static volatile UUID advancedCrawlOwner;
 
     private static MethodHandle taczGetIGunOrNull;
     private static MethodHandle taczIsFirstPersonHand;
@@ -46,6 +56,120 @@ public final class LegMovementCompat {
     private static MethodHandle firstPersonIsRenderingBody;
 
     private LegMovementCompat() {
+    }
+
+    /** ParCool 3 cancels setupAnim during charge and rewrites all four limbs during crawl. */
+    public static void registerLegacyPoseCompat() {
+        if (isLegacyTaaLoaded()) {
+            return;
+        }
+        if (!isModLoaded("parcool")) return;
+        registerCrawlGuard();
+        try {
+            Class<? extends Event> info = Class.forName(
+                    "com.alrex.parcool.api.unstable.animation.ParCoolAnimationInfoEvent").asSubclass(Event.class);
+            Method getAnimator = info.getMethod("getAnimator");
+            Method getPlayer = info.getMethod("getPlayer");
+            Method getOption = info.getMethod("getOption");
+            Method cancel = getOption.getReturnType().getMethod("cancelAnimation");
+            var ctx = new LegMovementKinematics.ContextFlags();
+            var tuning = LegMovementKinematics.Tuning.defaults();
+            MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, info, event -> {
+                if (!LegMovementConfig.enabled) {
+                    return;
+                }
+                try {
+                    Object animator = getAnimator.invoke(event);
+                    if (animator == null) {
+                        return;
+                    }
+                    var kind = ParCoolCompat.classifyLegacyAnimator(animator.getClass().getSimpleName());
+                    if (kind != ParCoolCompat.AnimationKind.JUMP_CHARGING && kind != ParCoolCompat.AnimationKind.CRAWL) {
+                        return;
+                    }
+                    if (getPlayer.invoke(event) instanceof AbstractClientPlayer player) {
+                        captureContext(player, ctx);
+                        LegMovementConfig.syncInto(tuning);
+                        boolean defer = kind == ParCoolCompat.AnimationKind.CRAWL
+                                ? ctx.holdingGun && LegMovementKinematics.allowCrawl(ctx, tuning)
+                                : ctx.crouching && LegMovementKinematics.isContextAllowed(ctx, tuning);
+                        if (defer) {
+                            cancel.invoke(getOption.invoke(event));
+                        }
+                    }
+                } catch (ReflectiveOperationException ex) {
+                    LOGGER.debug("Could not defer ParCool pose", ex);
+                }
+            });
+        } catch (ClassNotFoundException ignored) {
+            // ParCool 4 uses a different animation system.
+        } catch (ReflectiveOperationException | ClassCastException ex) {
+            LOGGER.warn("Unsupported ParCool animation event API", ex);
+        }
+    }
+
+    // Forge can append mod key bindings after client setup. Read them only from the client thread.
+    private static void resolveCrawlKeys() {
+        KeyMapping[] keys = Minecraft.getInstance().options.keyMappings;
+        if (keys == knownKeys) return;
+        knownKeys = keys;
+        taczCrawl = advancedCrawl = parcoolCrawl = null;
+        for (KeyMapping key : keys) {
+            switch (key.getName()) {
+                case "key.tacz.crawl.desc" -> taczCrawl = key;
+                case "key.vpbadvanced.crawl" -> advancedCrawl = key;
+                case "key.parcool.Crawl" -> parcoolCrawl = key;
+            }
+        }
+    }
+
+    public static boolean allowAdvancedCrawl(net.minecraft.world.entity.player.Player player) {
+        if (!player.level().isClientSide) {
+            // Integrated server: never apply the host's keyboard state to a LAN guest.
+            return player.getUUID().equals(advancedCrawlOwner);
+        }
+        if (player != Minecraft.getInstance().player) return false;
+        resolveCrawlKeys();
+        boolean allowed = !sharesGunCrawl(advancedCrawl);
+        advancedCrawlOwner = allowed ? player.getUUID() : null;
+        return allowed;
+    }
+
+    private static boolean sharesGunCrawl(KeyMapping other) {
+        if (!LegMovementConfig.enabled || isLegacyTaaLoaded() || taczCrawl == null || other == null
+                || taczCrawl.isUnbound() || !taczCrawl.getKey().equals(other.getKey())) return false;
+        var player = Minecraft.getInstance().player;
+        if (player == null || !isHoldingTaczGun(player)) return false;
+        try {
+            return SyncConfig.ENABLE_CRAWL != null && SyncConfig.ENABLE_CRAWL.get();
+        } catch (IllegalStateException | LinkageError unavailable) {
+            return false;
+        }
+    }
+
+    private static void registerCrawlGuard() {
+        try {
+            Class<? extends Event> start = Class.forName(
+                    "com.alrex.parcool.api.unstable.action.ParCoolActionEvent$TryToStartEvent").asSubclass(Event.class);
+            Method getAction = start.getMethod("getAction");
+            Method getPlayer = start.getMethod("getPlayer");
+            MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, start, event -> {
+                try {
+                    Object action = getAction.invoke(event);
+                    if (action != null && "Crawl".equals(action.getClass().getSimpleName())
+                            && getPlayer.invoke(event) == Minecraft.getInstance().player && event.isCancelable()) {
+                        resolveCrawlKeys();
+                        if (sharesGunCrawl(parcoolCrawl)) event.setCanceled(true);
+                    }
+                } catch (ReflectiveOperationException ex) {
+                    LOGGER.debug("Could not inspect ParCool crawl input", ex);
+                }
+            });
+        } catch (ClassNotFoundException ignored) {
+            // The legacy action API is not present on ParCool 4.
+        } catch (ReflectiveOperationException | ClassCastException ex) {
+            LOGGER.warn("Unsupported ParCool action event API", ex);
+        }
     }
 
     private static void ensureInitialized() {
@@ -225,17 +349,16 @@ public final class LegMovementCompat {
     /**
      * Populates a reusable {@link LegMovementKinematics.ContextFlags} instance cleanly for ParCool 4.x/3.x.
      */
-    public static void captureContext(AbstractClientPlayer player, LegMovementKinematics.ContextFlags out) {
+    public static ParCoolCompat.Snapshot captureContext(AbstractClientPlayer player, LegMovementKinematics.ContextFlags out) {
         out.resetDefaults();
         if (player == null) {
             out.alive = false;
-            return;
+            return ParCoolCompat.Snapshot.EMPTY;
         }
 
         out.alive = player.isAlive();
         out.spectator = player.isSpectator();
         out.riding = player.isPassenger() || player.getVehicle() != null;
-        out.swimming = player.isSwimming() || (player.isInWater() && player.getPose() == Pose.SWIMMING);
         out.sleeping = player.isSleeping() || player.getPose() == Pose.SLEEPING;
         out.fallFlyingOrGliding = player.isFallFlying()
                 || player.getPose() == Pose.FALL_FLYING
@@ -250,15 +373,22 @@ public final class LegMovementCompat {
         out.sprinting = player.isSprinting() || parcool.fastRunning;
 
         // Only yield to genuinely blocking ParCool actions/animations (excludes FastRun, SuperSprint, ChargeJump!)
-        out.parcoolBlocking = parcool.blockingAction || ParCoolCompat.hasBlockingParkourAnimation(player);
+        out.parcoolBlocking = parcool.blockingAction || ParCoolCompat.hasBlockingParkourAnimation(player, parcool);
 
         out.proneOrCrawling = player.isVisuallyCrawling()
                 || player.getPose() == Pose.SWIMMING
                 || TaczCompat.isCrawling(player)
                 || parcool.crawling;
+        out.swimming = player.isInWater() && (player.isSwimming() || out.proneOrCrawling);
 
-        out.taczTweaksSliding = TaczCompat.isTaczTweaksSliding(player);
+        // TaCZ 1.2's shouldSlide is just crouch + gun capability, not a physical slide.
+        // Real ParCool slides still take precedence via parcoolBlocking.
+        out.taczTweaksSliding = !out.proneOrCrawling && TaczCompat.isTaczTweaksSliding(player);
         out.holdingGun = isHoldingTaczGun(player);
+        if (out.proneOrCrawling && ParCoolCompat.isCancellingSetupRotations(player)) {
+            out.parcoolBlocking = true;
+        }
+        return parcool;
     }
 
     private static boolean isModLoaded(String modId) {

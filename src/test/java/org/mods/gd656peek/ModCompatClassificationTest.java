@@ -8,6 +8,23 @@ import static org.junit.jupiter.api.Assertions.*;
 class ModCompatClassificationTest {
 
     @Test
+    void legacyAnimatorDistinguishesChargingFromJumpAndSprintFromSlide() {
+        assertEquals(ParCoolCompat.AnimationKind.NONE, ParCoolCompat.classifyLegacyAnimator(null));
+        assertEquals(ParCoolCompat.AnimationKind.JUMP_CHARGING,
+                ParCoolCompat.classifyLegacyAnimator("JumpChargingAnimator"));
+        assertEquals(ParCoolCompat.AnimationKind.FAST_RUN,
+                ParCoolCompat.classifyLegacyAnimator("FastRunningAnimator"));
+        assertEquals(ParCoolCompat.AnimationKind.CRAWL,
+                ParCoolCompat.classifyLegacyAnimator("CrawlAnimator"));
+        for (String name : new String[]{"ChargeJumpAnimator", "SlidingAnimator", "RollAnimator",
+                "DodgeAnimator", "SpeedVaultAnimator", "KongVaultAnimator", "HorizontalWallRunAnimator"}) {
+            var kind = ParCoolCompat.classifyLegacyAnimator(name);
+            assertTrue(ParCoolCompat.isBlockingKindForParkour(kind), name);
+            assertTrue(ParCoolCompat.isFullBodyOverrideKind(kind), name);
+        }
+    }
+
+    @Test
     void parcoolV3AndV4ActionNamesClassifyAccurately() {
         assertEquals(ParCoolCompat.ActionCategory.CRAWL, ParCoolCompat.classifyActionSimpleName("Crawl"));
         assertEquals(ParCoolCompat.ActionCategory.FAST_RUN, ParCoolCompat.classifyActionSimpleName("FastRun"));

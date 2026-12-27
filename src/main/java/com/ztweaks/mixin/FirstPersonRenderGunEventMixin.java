@@ -6,7 +6,9 @@ import com.tacz.guns.client.model.BedrockGunModel;
 import com.tacz.guns.client.model.bedrock.BedrockPart;
 import com.ztweaks.client.AttachmentAnchors;
 import com.ztweaks.client.OrbitCamera;
+import com.ztweaks.client.ZtRefitScreen;
 import com.ztweaks.config.ZtConfig;
+import net.minecraft.client.Minecraft;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -37,6 +39,9 @@ public class FirstPersonRenderGunEventMixin {
     @Inject(method = "applyAnimationConstraintTransform", at = @At("RETURN"), remap = false, require = 0)
     private static void ztweaks$applyOrbitCamera(PoseStack poseStack, BedrockGunModel model,
                                                  float aimingProgress, CallbackInfo ci) {
+        if (!OrbitCamera.active() && !(Minecraft.getInstance().screen instanceof ZtRefitScreen)) {
+            return;
+        }
         // 枢轴：ROOT_PIVOT = 根骨骼在模型空间的落点（BedrockPart 坐标单位是基岩像素，/16 换算成格），
         // 它的 x/y 就是枪身长轴所在的高度，滚转绕它转才是"绕枪管自旋"而不是绕外点翻筋斗。
         // ORIGIN = 模型空间原点，即枢轴修复前的行为，留给改前/改后对照。

@@ -10,6 +10,131 @@ import org.junit.jupiter.api.Test;
 class RunBrakeKinematicsTest {
 
     @Test
+    void slowRenderingKeepsUpWithTicksAndNewBrakesStartWithAFreshClock() {
+        var tuning = RunBrakeKinematics.Tuning.defaults();
+        var state = stopAfterSprint(tuning, true, true);
+        var ctx = new RunBrakeKinematics.ContextFlags();
+        state.computeRenderDeltaSeconds(1_000_000_000L, false);
+        for (int tick = 1; tick <= 12; tick++) {
+            state.recordTickKinematics(0, 1.6, 0);
+            RunBrakeKinematics.updateTick(state, ctx, tuning, null);
+            if (tick % 2 == 0) {
+                double dt = state.computeRenderDeltaSeconds(1_000_000_000L + tick * 50_000_000L, false);
+                RunBrakeKinematics.updateRenderFrame(state, ctx, tuning, 0, 0, dt);
+            }
+        }
+        assertEquals(0.60 / tuning.brakeDurationSeconds, state.brakeProgress(), 1e-6);
+        assertTrue(state.legOverrideWeight() < 0.05);
+        ctx.localPlayer = false;
+        RunBrakeKinematics.applyRemoteBrakeSync(state, RunBrakeKinematics.MODE_START_RIGHT, ctx, tuning, null);
+        assertEquals(0, state.computeRenderDeltaSeconds(4_000_000_000L, false));
+    }
+
+    @Test
+    void renderSuppressionBeforeTickStillSendsCancel() {
+        var tuning = RunBrakeKinematics.Tuning.defaults();
+        var state = stopAfterSprint(tuning, false, true);
+        var ctx = new RunBrakeKinematics.ContextFlags();
+        ctx.crouching = true;
+        RunBrakeKinematics.updateRenderFrame(state, ctx, tuning, 0, 0, 0.02);
+        assertEquals(0, state.legOverrideWeight());
+        assertEquals(RunBrakeKinematics.NetworkEvent.CANCEL, RunBrakeKinematics.updateTick(state, ctx, tuning, null));
+    }
+
+    private static RunBrakeKinematics.PlayerBrakeState stopAfterSprint(
+            RunBrakeKinematics.Tuning tuning, boolean parcool, boolean holdingGun) {
+        var state = new RunBrakeKinematics.PlayerBrakeState(1, 2, 0, 0, 0);
+        var ctx = new RunBrakeKinematics.ContextFlags();
+        ctx.holdingGun = holdingGun;
+        ctx.sprinting = ctx.hasMovementIntent = true;
+        ctx.parcoolFastRunning = parcool;
+        for (int tick = 1; tick <= 6; tick++) {
+            state.recordTickKinematics(0, tick * 0.25, 0);
+            RunBrakeKinematics.updateTick(state, ctx, tuning, null);
+        }
+        ctx.hasMovementIntent = ctx.parcoolFastRunning = false;
+        // Vanilla sprint bit can outlive FastRun on key release.
+        state.recordTickKinematics(0, 1.6, 0);
+        var event = RunBrakeKinematics.updateTick(state, ctx, tuning, null);
+        assertEquals(state.phase() == RunBrakeKinematics.Phase.BRAKING,
+                event == RunBrakeKinematics.NetworkEvent.START_LEFT || event == RunBrakeKinematics.NetworkEvent.START_RIGHT);
+        return state;
+    }
+
+    @Test
+    void sprintSourcesAndGunRestrictionAreIndependent() {
+        var tuning = RunBrakeKinematics.Tuning.defaults();
+        for (int mask = 0; mask < 32; mask++) {
+            tuning.enableVanillaSprint = (mask & 1) != 0;
+            tuning.enableParCoolFastRun = (mask & 2) != 0;
+            tuning.onlyWhenHoldingGun = (mask & 4) != 0;
+            boolean gun = (mask & 8) != 0;
+            boolean parcool = (mask & 16) != 0;
+            var state = stopAfterSprint(tuning, parcool, gun);
+            boolean expected = (parcool ? tuning.enableParCoolFastRun : tuning.enableVanillaSprint)
+                    && (gun || !tuning.onlyWhenHoldingGun);
+            assertEquals(expected, state.phase() == RunBrakeKinematics.Phase.BRAKING, "mask=" + mask);
+            if (expected) {
+                assertEquals(parcool, state.parcoolSprint());
+            }
+        }
+    }
+
+    @Test
+    void externalLegsFadeInAndOffscreenBrakesExpireWithoutRenderCalls() {
+        var tuning = RunBrakeKinematics.Tuning.defaults();
+        tuning.onlyWhenHoldingGun = false;
+        var ctx = new RunBrakeKinematics.ContextFlags();
+        ctx.holdingGun = false;
+        var state = stopAfterSprint(tuning, true, false);
+        assertEquals(0, state.legOverrideWeight());
+        RunBrakeKinematics.updateRenderFrame(state, ctx, tuning, 0, 0, 0.02);
+        assertTrue(state.legOverrideWeight() > 0 && state.legOverrideWeight() < 0.25);
+        for (int i = 0; i < 10; i++) {
+            RunBrakeKinematics.updateRenderFrame(state, ctx, tuning, 0, 0, 0.05);
+        }
+        assertTrue(state.legOverrideWeight() < 0.5);
+        state = stopAfterSprint(tuning, false, false);
+        for (int tick = 0; tick < 15; tick++) {
+            state.recordTickKinematics(0, 1.6, 0);
+            RunBrakeKinematics.updateTick(state, ctx, tuning, null);
+        }
+        assertEquals(RunBrakeKinematics.Phase.IDLE, state.phase());
+        assertEquals(0, state.legOverrideWeight());
+    }
+
+    @Test
+    void remoteBrakeRespectsSelectedSource() {
+        var tuning = RunBrakeKinematics.Tuning.defaults();
+        tuning.enableVanillaSprint = false;
+        var ctx = new RunBrakeKinematics.ContextFlags();
+        ctx.localPlayer = false;
+        var state = new RunBrakeKinematics.PlayerBrakeState(1, 2, 0, 0, 0);
+        RunBrakeKinematics.applyRemoteBrakeSync(state, RunBrakeKinematics.MODE_START_LEFT, ctx, tuning, null);
+        assertEquals(RunBrakeKinematics.Phase.IDLE, state.phase());
+        ctx.parcoolFastRunning = true;
+        RunBrakeKinematics.applyRemoteBrakeSync(state, RunBrakeKinematics.MODE_START_LEFT, ctx, tuning, null);
+        assertEquals(RunBrakeKinematics.Phase.BRAKING, state.phase());
+        ctx.parcoolFastRunning = false;
+        RunBrakeKinematics.updateTick(state, ctx, tuning, null);
+        assertEquals(RunBrakeKinematics.Phase.BRAKING, state.phase());
+    }
+
+    @Test
+    void sprintRootAlternatesWeightAndDoesNotFlipAcrossBackwardHeading() {
+        var a = new RunBrakePose();
+        var b = new RunBrakePose();
+        RunBrakeMotionLibrary.sampleSprintRootInto(0.25, 0, 0, a);
+        RunBrakeMotionLibrary.sampleSprintRootInto(0.75, 0, 0, b);
+        assertTrue(Math.abs(a.rootRotZ) > 0.3);
+        assertEquals(-a.rootRotZ, b.rootRotZ, 1e-5);
+        assertEquals(a.rootY, b.rootY, 1e-5);
+        RunBrakeMotionLibrary.sampleSprintRootInto(0.25, 0, 179.99, a);
+        RunBrakeMotionLibrary.sampleSprintRootInto(0.25, 0, -179.99, b);
+        assertEquals(a.rootRotZ, b.rootRotZ, 0.01);
+    }
+
+    @Test
     void sustainedSprintFollowedByCleanStopTriggersLeftOrRightBrakeAndSettlesToGunIdle() {
         RunBrakeKinematics.Tuning tuning = RunBrakeKinematics.Tuning.defaults();
         RunBrakeKinematics.ContextFlags ctx = new RunBrakeKinematics.ContextFlags();
