@@ -135,7 +135,7 @@ public final class TaczCompat {
         }
     }
 
-    public static float getTaczAdditionsGunTuckProgress() {
+    public static float getRawTaczAdditionsGunTuckProgress() {
         if (!isClientDist()) {
             return 0.0F;
         }
@@ -144,11 +144,15 @@ public final class TaczCompat {
             return 0.0F;
         }
         try {
-            float progress = gunTuckProgressField.getFloat(null);
-            return Float.isFinite(progress) ? Math.max(0.0F, Math.min(1.0F, progress)) : 0.0F;
+            return gunTuckProgressField.getFloat(null);
         } catch (ReflectiveOperationException ignored) {
             return 0.0F;
         }
+    }
+
+    public static float getTaczAdditionsGunTuckProgress() {
+        float progress = getRawTaczAdditionsGunTuckProgress();
+        return Float.isFinite(progress) ? Math.max(0.0F, Math.min(1.0F, progress)) : 0.0F;
     }
 
     public static boolean isTaczAdditionsGunTucked() {
@@ -157,6 +161,16 @@ public final class TaczCompat {
 
     /** Refresh a stale hand pass with the addon's own collision test and synced settings. */
     public static void refreshGunTuck(Player player) {
+        if (!isClientDist()) return;
+        ensureTaczAdditions();
+        if (gunTuckProgressField != null) {
+            try {
+                if (!Float.isFinite(gunTuckProgressField.getFloat(null))) {
+                    gunTuckProgressField.setFloat(null, 0.0F);
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+            }
+        }
         if (tuckUpdate == null) return;
         try {
             float target = 0;

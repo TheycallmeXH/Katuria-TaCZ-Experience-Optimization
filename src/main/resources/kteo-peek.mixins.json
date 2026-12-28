@@ -14,6 +14,7 @@
   "client": [
     "client.CameraMixin",
     "tacz.CameraSetupEventMixin",
+    "tacz.FirstPersonRenderGunEventMixin",
     "tacz.ShootResultMixin",
     "taczadditions.GunTuckUpdateMixin",
     "taczadditions.LaserDotHandlerMixin",

@@ -33,6 +33,7 @@ public final class ParCoolCompat {
         "Slide",
         "Dive",
         "Roll",
+        "Tap",
         "Dodge",
         "HorizontalWallRun",
         "VerticalWallRun",
@@ -95,6 +96,10 @@ public final class ParCoolCompat {
     private static Method v3AnimationGetMethod;
     private static Method v3AnimationHasAnimatorMethod;
     private static Field v3AnimatorField;
+    private static Field v3PassiveAnimationField;
+    private static Field v3FallingAnimTickField;
+    private static Object v3EnableFallingAnimOption;
+    private static Method v3ConfigBooleanGetMethod;
 
     private ParCoolCompat() {
     }
@@ -206,6 +211,41 @@ public final class ParCoolCompat {
         };
     }
 
+    public static boolean isLegacyPassiveFallingActive(
+            int fallingAnimationTick,
+            boolean fallingAnimationEnabled,
+            boolean onGround,
+            boolean flying,
+            boolean fallFlying) {
+        return !onGround && !flying && !fallFlying && fallingAnimationEnabled && fallingAnimationTick >= 14;
+    }
+
+    private static boolean isLegacyPassiveFalling(Player player, Object animation) {
+        if (v3PassiveAnimationField == null || v3FallingAnimTickField == null) {
+            return false;
+        }
+        try {
+            Object passive = v3PassiveAnimationField.get(animation);
+            if (passive == null) {
+                return false;
+            }
+            int tick = v3FallingAnimTickField.getInt(passive);
+            boolean enabled = true;
+            if (v3EnableFallingAnimOption != null && v3ConfigBooleanGetMethod != null) {
+                enabled = Boolean.TRUE.equals(v3ConfigBooleanGetMethod.invoke(v3EnableFallingAnimOption));
+            }
+            return isLegacyPassiveFallingActive(
+                tick,
+                enabled,
+                player.onGround(),
+                player.getAbilities().flying,
+                player.isFallFlying()
+            );
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
     private static AnimationKind legacyAnimation(Player player, Snapshot snapshot) {
         try {
             Object animation = v3AnimationGetMethod.invoke(null, player);
@@ -214,12 +254,20 @@ public final class ParCoolCompat {
             }
             if (v3AnimatorField != null) {
                 Object animator = v3AnimatorField.get(animation);
-                return animator == null ? AnimationKind.NONE : classifyLegacyAnimator(animator.getClass().getSimpleName());
+                if (animator != null) {
+                    return classifyLegacyAnimator(animator.getClass().getSimpleName());
+                }
+                return isLegacyPassiveFalling(player, animation)
+                    ? AnimationKind.BLOCKING_PARKOUR
+                    : AnimationKind.NONE;
             }
             if (Boolean.TRUE.equals(v3AnimationHasAnimatorMethod.invoke(animation))) {
                 if (snapshot.fastRunning) return AnimationKind.FAST_RUN;
                 if (snapshot.crawling) return AnimationKind.CRAWL;
                 if (player.isCrouching()) return AnimationKind.JUMP_CHARGING;
+                return AnimationKind.BLOCKING_PARKOUR;
+            }
+            if (isLegacyPassiveFalling(player, animation)) {
                 return AnimationKind.BLOCKING_PARKOUR;
             }
         } catch (ReflectiveOperationException ignored) {
@@ -614,6 +662,26 @@ public final class ParCoolCompat {
                     }
                 } catch (NoSuchFieldException | SecurityException ignored) {
                     // Older releases without this field use the action snapshot.
+                }
+                try {
+                    Field passiveField = animClass.getDeclaredField("passiveAnimation");
+                    Class<?> passiveClass = Class.forName("com.alrex.parcool.client.animation.PassiveCustomAnimation");
+                    Field fallingTickField = passiveClass.getDeclaredField("fallingAnimationTick");
+                    if (passiveField.trySetAccessible() && fallingTickField.trySetAccessible()) {
+                        v3PassiveAnimationField = passiveField;
+                        v3FallingAnimTickField = fallingTickField;
+                    }
+                    try {
+                        Class<?> boolConfigClass = Class.forName("com.alrex.parcool.config.ParCoolConfig$Client$Booleans");
+                        v3EnableFallingAnimOption = boolConfigClass.getField("EnableFallingAnimation").get(null);
+                        v3ConfigBooleanGetMethod = boolConfigClass.getMethod("get");
+                    } catch (Throwable ignored) {
+                        v3EnableFallingAnimOption = null;
+                        v3ConfigBooleanGetMethod = null;
+                    }
+                } catch (Throwable ignored) {
+                    v3PassiveAnimationField = null;
+                    v3FallingAnimTickField = null;
                 }
             } catch (Throwable ignored) {
                 v3AnimationGetMethod = null;

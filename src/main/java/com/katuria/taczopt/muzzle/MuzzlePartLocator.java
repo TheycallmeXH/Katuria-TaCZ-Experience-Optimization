@@ -5,10 +5,13 @@ import com.tacz.guns.client.model.BedrockGunModel;
 import com.tacz.guns.client.model.FunctionalBedrockPart;
 import com.tacz.guns.client.model.bedrock.BedrockPart;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 /**
  * Resolves renderable muzzle geometry parts on TaCZ {@link BedrockGunModel} and
@@ -33,6 +36,8 @@ public final class MuzzlePartLocator {
     private static final BoundedPartCache<ModelIdentityKey, List<ResolvedTarget>> GUN_BUILT_IN_CACHE =
             new BoundedPartCache<>(DEFAULT_CACHE_CAPACITY);
     private static final BoundedPartCache<ModelIdentityKey, List<BedrockPart>> ATTACHMENT_CACHE =
+            new BoundedPartCache<>(DEFAULT_CACHE_CAPACITY);
+    private static final BoundedPartCache<AdapterNodeKey, ResolvedTarget> ADAPTER_CACHE =
             new BoundedPartCache<>(DEFAULT_CACHE_CAPACITY);
 
     private MuzzlePartLocator() {
@@ -105,11 +110,55 @@ public final class MuzzlePartLocator {
     }
 
     /**
-     * Clears both positive and negative part-resolution caches (resource reload, logout, unload).
+     * Resolves an adapter-based muzzle attachment node (e.g. display JSON {@code "adapter": "jail_break"}
+     * with no standalone {@code BedrockAttachmentModel}) inside the gun model's bone hierarchy.
+     * Returns {@code null} on negative hit.
+     */
+    public static ResolvedTarget resolveAdapterMuzzleTarget(BedrockGunModel gunModel, String adapterNodeName) {
+        if (gunModel == null || adapterNodeName == null || adapterNodeName.isEmpty()) {
+            return null;
+        }
+        AdapterNodeKey key = new AdapterNodeKey(gunModel, adapterNodeName);
+        if (ADAPTER_CACHE.containsKey(key)) {
+            return ADAPTER_CACHE.get(key);
+        }
+
+        BedrockPart target = gunModel.getNode(adapterNodeName);
+        if (target == null) {
+            BedrockPart adapterContainer = gunModel.getNode("attachment_adapter");
+            if (adapterContainer != null && adapterContainer.children != null) {
+                for (BedrockPart child : adapterContainer.children) {
+                    if (child != null && adapterNodeName.equals(child.name)) {
+                        target = child;
+                        break;
+                    }
+                }
+            }
+        }
+        if (target == null || !hasRenderableGeometry(target, true)) {
+            ADAPTER_CACHE.putNegative(key);
+            return null;
+        }
+
+        Deque<BedrockPart> ancestors = new ArrayDeque<>();
+        BedrockPart cursor = target.getParent();
+        int guard = 0;
+        while (cursor != null && guard++ < 64) {
+            ancestors.push(cursor);
+            cursor = cursor.getParent();
+        }
+        ResolvedTarget resolved = new ResolvedTarget(List.copyOf(ancestors), target);
+        ADAPTER_CACHE.putPositive(key, resolved);
+        return resolved;
+    }
+
+    /**
+     * Clears positive and negative part-resolution caches (resource reload, logout, unload).
      */
     public static void clearCaches() {
         GUN_BUILT_IN_CACHE.clear();
         ATTACHMENT_CACHE.clear();
+        ADAPTER_CACHE.clear();
     }
 
     private static List<ResolvedTarget> scanGunModelForBuiltInMuzzle(BedrockGunModel gunModel) {
@@ -182,7 +231,7 @@ public final class MuzzlePartLocator {
         if (isAttachmentModel ? isExcludedAttachmentPartName(part.name) : isExcludedPartName(part.name)) {
             return false;
         }
-        if (part instanceof FunctionalBedrockPart && !isAllowedFunctionalBuiltIn(part.name)) {
+        if (isBlockedFunctionalPart(part)) {
             return false;
         }
         if (part.cubes != null && !part.cubes.isEmpty()) {
@@ -196,6 +245,38 @@ public final class MuzzlePartLocator {
             }
         }
         return false;
+    }
+
+    /**
+     * Returns {@code true} when {@code part} is a {@link FunctionalBedrockPart} with an active
+     * custom {@code functionalRenderer} callback (e.g. {@code muzzle_pos}, {@code muzzle_flash},
+     * {@code lefthand_pos}, {@code shell}, {@code TextShowRender}) that must NOT be rendered as
+     * heated muzzle geometry.
+     * <p>
+     * CRITICAL: In TaCZ, {@code BedrockAnimatedModel.loadNewModel} / {@code loadLegacyModel}
+     * instantiates EVERY bone in both {@code BedrockGunModel} and {@code BedrockAttachmentModel}
+     * as {@code new FunctionalBedrockPart(null, name)}. Plain geometry bones have
+     * {@code functionalRenderer == null} and MUST be allowed!
+     */
+    static boolean isBlockedFunctionalPart(BedrockPart part) {
+        if (!(part instanceof FunctionalBedrockPart functional)) {
+            return false;
+        }
+        return isBlockedFunctionalPart(true, functional.functionalRenderer != null, part.name);
+    }
+
+    /**
+     * Pure-Java predicate backing {@link #isBlockedFunctionalPart(BedrockPart)} for unit testing.
+     */
+    public static boolean isBlockedFunctionalPart(
+            boolean isFunctionalPart,
+            boolean hasFunctionalRenderer,
+            String name
+    ) {
+        if (!isFunctionalPart || !hasFunctionalRenderer) {
+            return false;
+        }
+        return !isAllowedFunctionalBuiltIn(name);
     }
 
     /**
@@ -325,6 +406,7 @@ public final class MuzzlePartLocator {
                 || name.equals("views")
                 || name.equals("positioning")
                 || name.equals("positioning2")
+                || name.equals("attachment_adapter")
                 || name.equals("magazine")
                 || name.equals("mag_standard")
                 || name.equals("additional_magazine")
@@ -447,6 +529,33 @@ public final class MuzzlePartLocator {
         @Override
         public int hashCode() {
             return identityHash;
+        }
+    }
+
+    private static final class AdapterNodeKey {
+        private final Object modelRef;
+        private final String adapterNodeName;
+        private final int hash;
+
+        AdapterNodeKey(Object modelRef, String adapterNodeName) {
+            this.modelRef = modelRef;
+            this.adapterNodeName = adapterNodeName;
+            this.hash = 31 * System.identityHashCode(modelRef) + Objects.hashCode(adapterNodeName);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            return (o instanceof AdapterNodeKey other)
+                    && this.modelRef == other.modelRef
+                    && Objects.equals(this.adapterNodeName, other.adapterNodeName);
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
         }
     }
 }

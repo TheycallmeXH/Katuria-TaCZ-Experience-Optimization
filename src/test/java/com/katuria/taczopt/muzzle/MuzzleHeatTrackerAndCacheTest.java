@@ -183,6 +183,42 @@ final class MuzzleHeatTrackerAndCacheTest {
         assertTrue(MuzzlePartLocator.isExcludedSubtreeName("refit_muzzle_view"));
         assertTrue(MuzzlePartLocator.isExcludedSubtreeName("magazine"));
         assertTrue(MuzzlePartLocator.isExcludedSubtreeName("camera"));
+        assertTrue(MuzzlePartLocator.isExcludedSubtreeName("attachment_adapter"));
+    }
+
+    @Test
+    void functionalBedrockPartsWithoutRendererAreAllowedWhileCustomFunctionalNodesAreBlocked() {
+        // BedrockAnimatedModel instantiates EVERY bone in BedrockGunModel and BedrockAttachmentModel
+        // as FunctionalBedrockPart(null, name). Plain geometry bones have functionalRenderer == null
+        // and MUST NOT be blocked (critical for all equipped muzzle attachments and Tier 2/3 barrels).
+        assertFalse(MuzzlePartLocator.isBlockedFunctionalPart(true, false, "xrk"));
+        assertFalse(MuzzlePartLocator.isBlockedFunctionalPart(true, false, "group"));
+        assertFalse(MuzzlePartLocator.isBlockedFunctionalPart(true, false, "root"));
+        assertFalse(MuzzlePartLocator.isBlockedFunctionalPart(true, false, "bone34"));
+        assertFalse(MuzzlePartLocator.isBlockedFunctionalPart(true, false, "muzzle_s_osprey"));
+        assertFalse(MuzzlePartLocator.isBlockedFunctionalPart(true, false, "silencer"));
+        assertFalse(MuzzlePartLocator.isBlockedFunctionalPart(true, false, "barrel"));
+        assertFalse(MuzzlePartLocator.isBlockedFunctionalPart(true, false, "octagon"));
+        assertFalse(MuzzlePartLocator.isBlockedFunctionalPart(true, false, "jail_break"));
+
+        // Plain non-functional BedrockPart is never blocked
+        assertFalse(MuzzlePartLocator.isBlockedFunctionalPart(false, false, "xrk"));
+
+        // Built-in muzzle_default has a visibility-toggle functionalRenderer and MUST remain allowed
+        assertFalse(MuzzlePartLocator.isBlockedFunctionalPart(true, true, "muzzle_default"));
+        assertFalse(MuzzlePartLocator.isBlockedFunctionalPart(true, true, "default_muzzle"));
+        assertFalse(MuzzlePartLocator.isBlockedFunctionalPart(true, true, "defaultmuzzle"));
+        assertFalse(MuzzlePartLocator.isBlockedFunctionalPart(true, true, "muzzle_standard"));
+
+        // True custom functional nodes with non-null functionalRenderer MUST stay blocked
+        assertTrue(MuzzlePartLocator.isBlockedFunctionalPart(true, true, "muzzle_pos"));
+        assertTrue(MuzzlePartLocator.isBlockedFunctionalPart(true, true, "muzzle_flash"));
+        assertTrue(MuzzlePartLocator.isBlockedFunctionalPart(true, true, "lefthand_pos"));
+        assertTrue(MuzzlePartLocator.isBlockedFunctionalPart(true, true, "righthand_pos"));
+        assertTrue(MuzzlePartLocator.isBlockedFunctionalPart(true, true, "shell"));
+        assertTrue(MuzzlePartLocator.isBlockedFunctionalPart(true, true, "rangefinder_impact_prediction_pos"));
+        assertTrue(MuzzlePartLocator.isBlockedFunctionalPart(true, true, "ammo_counter"));
+        assertTrue(MuzzlePartLocator.isBlockedFunctionalPart(true, true, "attachment_adapter"));
     }
 
     @Test

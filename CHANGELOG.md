@@ -2,6 +2,26 @@
 
 All notable changes to **Katuria's TacZ Experience Optimization (KTEO)** are documented in this file.
 
+## [1.0.13] - 2026-12-28
+
+Bugfix & stability release addressing equipped muzzle attachment glow, ParCool 3.3.1.1 high-fall actions, and post-landing gun/hand lockups.
+
+### Bug Fixes
+- **Equipped Muzzle Attachment Glow (`MuzzlePartLocator`, `MuzzleGlowRenderer`)**:
+  - Fixed `FunctionalBedrockPart` false-positive rejection: TaCZ's `BedrockAnimatedModel` instantiates all gun and attachment bones as `FunctionalBedrockPart(null, name)`, which previously caused equipped muzzle attachments, Tier 2/3 built-in barrels, and child bones under `muzzle_default` to hit the negative cache. Now blocks only actual functional nodes (`functionalRenderer != null`), while preserving strict bayonet exclusion (`show_muzzle = true`, `meleeData != null`, and blade keywords).
+  - Added support for `"adapter"`-based muzzle attachments mounted under `attachment_adapter` (1P, non-VBO 3P, and VBO 3P paths).
+- **ParCool 3.3.1.1 High-Fall Compatibility (`ParCoolCompat`)**:
+  - Added `"Tap"` (stationary breakfall action) to `BLOCKING_ACTION_NAMES`.
+  - Added reflective detection of ParCool 3.x passive high-fall animation (`PassiveCustomAnimation.fallingAnimationTick >= 14`) so `tacz_first_to_third`'s `GunReplay.layArms` yields cleanly instead of overwriting arms during falls.
+- **Post-Landing Stuck Hands / ADS & Shoot Recovery (`FirstPersonRenderGunEventMixin`, `GunUpdateGuard`, `GunStateRecovery`, `TaczCompat`)**:
+  - Guarded TaCZ's `FirstPersonRenderGunEvent.applyJumpingSway` against `0.0f / 0.0f = NaN` when `partialTicks == 0.0f` on landing/jump frames, preventing permanent `JUMPING_DYNAMICS` poisoning of first-person gun/hand offsets.
+  - Added immediate `NaN`/`Infinity` recovery for `TaCZ Additions` `tuckProgress` and TaCZ `clientAimingProgress`, recovery for uninitialized `clientAimingTimestamp <= 0`, crouched+standing stationary stuck-sprint clearing, and expanded `DEBUG` `[KTEO gun]` diagnostics.
+
+### Verification
+- Verified with **231/231 passing JUnit 5 unit tests** across 42 test suites (0 failures, 0 errors, 0 skipped), `0` client class references in dedicated-server entrypoints, and in-game user verification.
+
+---
+
 ## [1.0.12] - 2026-12-28
 
 Major gameplay feel, visual polish, shader compatibility, and stability update since `v1.0.0`.

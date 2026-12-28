@@ -16,12 +16,25 @@ class ModCompatClassificationTest {
                 ParCoolCompat.classifyLegacyAnimator("FastRunningAnimator"));
         assertEquals(ParCoolCompat.AnimationKind.CRAWL,
                 ParCoolCompat.classifyLegacyAnimator("CrawlAnimator"));
-        for (String name : new String[]{"ChargeJumpAnimator", "SlidingAnimator", "RollAnimator",
+        for (String name : new String[]{"ChargeJumpAnimator", "SlidingAnimator", "RollAnimator", "TapAnimator",
                 "DodgeAnimator", "SpeedVaultAnimator", "KongVaultAnimator", "HorizontalWallRunAnimator"}) {
             var kind = ParCoolCompat.classifyLegacyAnimator(name);
             assertTrue(ParCoolCompat.isBlockingKindForParkour(kind), name);
             assertTrue(ParCoolCompat.isFullBodyOverrideKind(kind), name);
         }
+    }
+
+    @Test
+    void legacyPassiveFallingMatchesParCoolV3ThresholdAndGuards() {
+        assertFalse(ParCoolCompat.isLegacyPassiveFallingActive(0, true, false, false, false));
+        assertFalse(ParCoolCompat.isLegacyPassiveFallingActive(13, true, false, false, false));
+        assertTrue(ParCoolCompat.isLegacyPassiveFallingActive(14, true, false, false, false));
+        assertTrue(ParCoolCompat.isLegacyPassiveFallingActive(30, true, false, false, false));
+
+        assertFalse(ParCoolCompat.isLegacyPassiveFallingActive(20, false, false, false, false));
+        assertFalse(ParCoolCompat.isLegacyPassiveFallingActive(20, true, true, false, false));
+        assertFalse(ParCoolCompat.isLegacyPassiveFallingActive(20, true, false, true, false));
+        assertFalse(ParCoolCompat.isLegacyPassiveFallingActive(20, true, false, false, true));
     }
 
     @Test
@@ -32,7 +45,7 @@ class ModCompatClassificationTest {
 
         String[] blockingActions = {
             // Shared & 3.x
-            "Slide", "Dive", "Roll", "Dodge", "HorizontalWallRun", "VerticalWallRun",
+            "Slide", "Dive", "Roll", "Tap", "Dodge", "HorizontalWallRun", "VerticalWallRun",
             "WallSlide", "ClingToCliff", "ClimbUp", "ClimbPoles", "HangDown",
             "Vault", "CatLeap", "Flipping", "SkyDive", "FastSwim", "BreakfallReady",
             "JumpFromBar", "QuickTurn",

@@ -12,7 +12,6 @@ import com.tacz.guns.api.item.attachment.AttachmentType;
 import com.tacz.guns.client.animation.screen.RefitTransform;
 import com.tacz.guns.client.model.BedrockAttachmentModel;
 import com.tacz.guns.client.model.BedrockGunModel;
-import com.tacz.guns.client.model.FunctionalBedrockPart;
 import com.tacz.guns.client.model.bedrock.BedrockPart;
 import com.tacz.guns.client.model.bedrock.UnshadedVertexConsumer;
 import com.tacz.guns.client.particle.ThirdPersonMuzzleParticleManager;
@@ -246,6 +245,28 @@ public final class MuzzleGlowRenderer {
             // CRITICAL: Never illuminate built-in muzzle/barrel underneath a non-bayonet muzzle attachment.
             // Bayonets (show_muzzle = true / melee data) DO leave the built-in muzzle exposed and allowed.
             if (hasEquippedHeatingMuzzleAttachment(gunModel, gunItem)) {
+                // Adapter-based muzzle attachments (display JSON "adapter": "<nodeName>", no standalone model)
+                // render inside the gun model's attachment_adapter bone rather than BedrockAttachmentModel.
+                String adapterNodeName = resolveEquippedAdapterMuzzleNodeName(gunModel, gunItem);
+                if (adapterNodeName != null) {
+                    MuzzlePartLocator.ResolvedTarget adapterTarget =
+                            MuzzlePartLocator.resolveAdapterMuzzleTarget(gunModel, adapterNodeName);
+                    if (adapterTarget != null) {
+                        boolean accelerated = ARCompat.shouldAccelerate();
+                        if (accelerated) {
+                            ARCompat.setRenderLayer(GLOW_AR_LAYER);
+                        }
+                        try {
+                            VertexConsumer vc = acquireGlowConsumer(bufferSource, glowType);
+                            renderResolvedTarget(adapterTarget, poseStack, vc, safeOverlay, glow, true, true);
+                        } finally {
+                            if (accelerated) {
+                                ARCompat.resetRenderLayer();
+                            }
+                        }
+                        flushGlowBatch(bufferSource, glowType, accelerated);
+                    }
+                }
                 return;
             }
 
@@ -314,7 +335,7 @@ public final class MuzzleGlowRenderer {
                     last.pose().set(captured.pose);
                     last.normal().set(captured.normal);
                     for (BedrockPart part : parts) {
-                        renderGlowSubtree(part, REPLAY_POSE_STACK, vc, safeOverlay, glow, true);
+                        renderGlowSubtree(part, REPLAY_POSE_STACK, vc, safeOverlay, glow, true, true);
                     }
                 } finally {
                     REPLAY_POSE_STACK.popPose();
@@ -444,6 +465,14 @@ public final class MuzzleGlowRenderer {
             attachmentModel = variant.getAttachmentModel();
         }
         if (attachmentModel == null) {
+            String adapterNodeName = index.getAdapterNodeName();
+            if (adapterNodeName != null && !adapterNodeName.isEmpty()) {
+                MuzzlePartLocator.ResolvedTarget adapterTarget =
+                        MuzzlePartLocator.resolveAdapterMuzzleTarget(gunModel, adapterNodeName);
+                if (adapterTarget != null) {
+                    renderResolvedTarget(adapterTarget, poseStack, vc, overlay, glow, true, false);
+                }
+            }
             return;
         }
         List<BedrockPart> parts = MuzzlePartLocator.resolveMuzzleAttachmentParts(attachmentModel);
@@ -487,7 +516,7 @@ public final class MuzzleGlowRenderer {
             }
 
             for (BedrockPart part : parts) {
-                renderGlowSubtree(part, poseStack, vc, overlay, glow, true);
+                renderGlowSubtree(part, poseStack, vc, overlay, glow, true, true);
             }
         } finally {
             poseStack.popPose();
@@ -505,8 +534,20 @@ public final class MuzzleGlowRenderer {
             int overlay,
             MuzzleHeatModel.GlowColor glow
     ) {
+        renderResolvedTarget(target, poseStack, vc, overlay, glow, false, true);
+    }
+
+    private static void renderResolvedTarget(
+            MuzzlePartLocator.ResolvedTarget target,
+            PoseStack poseStack,
+            VertexConsumer vc,
+            int overlay,
+            MuzzleHeatModel.GlowColor glow,
+            boolean isAttachmentModel,
+            boolean requireTargetVisible
+    ) {
         BedrockPart targetPart = target.targetPart();
-        if (targetPart == null || !targetPart.visible) {
+        if (targetPart == null || (requireTargetVisible && !targetPart.visible)) {
             return;
         }
         // Verify every ancestor is currently visible (never illuminate hidden parts).
@@ -522,7 +563,7 @@ public final class MuzzleGlowRenderer {
             for (int i = 0; i < ancestors.size(); i++) {
                 ancestors.get(i).translateAndRotateAndScale(poseStack);
             }
-            renderGlowSubtree(targetPart, poseStack, vc, overlay, glow, false);
+            renderGlowSubtree(targetPart, poseStack, vc, overlay, glow, isAttachmentModel, requireTargetVisible);
         } finally {
             poseStack.popPose();
         }
@@ -534,9 +575,10 @@ public final class MuzzleGlowRenderer {
             VertexConsumer vc,
             int overlay,
             MuzzleHeatModel.GlowColor glow,
-            boolean isAttachmentModel
+            boolean isAttachmentModel,
+            boolean requireVisible
     ) {
-        if (part == null || !part.visible) {
+        if (part == null || (requireVisible && !part.visible)) {
             return;
         }
         if (isAttachmentModel
@@ -544,7 +586,7 @@ public final class MuzzleGlowRenderer {
                 : MuzzlePartLocator.isExcludedPartName(part.name)) {
             return;
         }
-        if (part instanceof FunctionalBedrockPart && !MuzzlePartLocator.isAllowedFunctionalBuiltIn(part.name)) {
+        if (MuzzlePartLocator.isBlockedFunctionalPart(part)) {
             return;
         }
 
@@ -571,7 +613,7 @@ public final class MuzzleGlowRenderer {
             }
             if (hasChildren) {
                 for (BedrockPart child : part.children) {
-                    renderGlowSubtree(child, poseStack, vc, overlay, glow, isAttachmentModel);
+                    renderGlowSubtree(child, poseStack, vc, overlay, glow, isAttachmentModel, true);
                 }
             }
         } finally {
@@ -579,20 +621,45 @@ public final class MuzzleGlowRenderer {
         }
     }
 
-    private static boolean hasEquippedHeatingMuzzleAttachment(BedrockGunModel gunModel, ItemStack gunItem) {
+    private static ItemStack resolveCurrentMuzzleStack(BedrockGunModel gunModel, ItemStack gunItem) {
         EnumMap<AttachmentType, ItemStack> current = gunModel.getCurrentAttachmentItem();
         if (current != null) {
             ItemStack muzzle = current.get(AttachmentType.MUZZLE);
             if (muzzle != null && !muzzle.isEmpty()) {
-                return !isBayonetOrNonHeatingMuzzle(muzzle);
+                return muzzle;
             }
         }
         IGun iGun = IGun.getIGunOrNull(gunItem);
         if (iGun == null) {
-            return false;
+            return ItemStack.EMPTY;
         }
-        ItemStack muzzle = resolveEffectiveMuzzleStack(iGun, gunItem);
+        return resolveEffectiveMuzzleStack(iGun, gunItem);
+    }
+
+    private static boolean hasEquippedHeatingMuzzleAttachment(BedrockGunModel gunModel, ItemStack gunItem) {
+        ItemStack muzzle = resolveCurrentMuzzleStack(gunModel, gunItem);
         return !muzzle.isEmpty() && !isBayonetOrNonHeatingMuzzle(muzzle);
+    }
+
+    private static String resolveEquippedAdapterMuzzleNodeName(BedrockGunModel gunModel, ItemStack gunItem) {
+        ItemStack muzzle = resolveCurrentMuzzleStack(gunModel, gunItem);
+        if (muzzle.isEmpty() || isBayonetOrNonHeatingMuzzle(muzzle)) {
+            return null;
+        }
+        IAttachment iAttachment = IAttachment.getIAttachmentOrNull(muzzle);
+        if (iAttachment == null) {
+            return null;
+        }
+        ResourceLocation attachmentId = iAttachment.getAttachmentId(muzzle);
+        if (attachmentId == null) {
+            return null;
+        }
+        ClientAttachmentIndex index = TimelessAPI.getClientAttachmentIndex(attachmentId).orElse(null);
+        if (index == null || index.getAttachmentModel() != null) {
+            return null;
+        }
+        String adapterNodeName = index.getAdapterNodeName();
+        return (adapterNodeName != null && !adapterNodeName.isEmpty()) ? adapterNodeName : null;
     }
 
     private static boolean isBayonetOrNonHeatingMuzzle(ItemStack attachmentStack) {

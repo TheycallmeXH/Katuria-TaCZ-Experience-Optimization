@@ -18,6 +18,7 @@ import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
+import org.mods.gd656peek.compat.parcool.ParCoolCompat;
 import org.mods.gd656peek.compat.tacz.TaczCompat;
 import org.slf4j.Logger;
 
@@ -68,20 +69,27 @@ public final class GunStateRecovery {
     }
 
     private static void update(LocalPlayer player) {
-        if (GUARD.needsTuckUpdate(handUpdated, handUpdated ? 0 : TaczCompat.getTaczAdditionsGunTuckProgress())) {
+        float rawTuck = TaczCompat.getRawTaczAdditionsGunTuckProgress();
+        if (GUARD.needsTuckUpdate(handUpdated, rawTuck)) {
             TaczCompat.refreshGunTuck(player);
         }
         boolean aim = AimKey.AIM_KEY.isDown();
         boolean shoot = ShootKey.SHOOT_KEY.isDown();
-        boolean idle = player.onGround() && player.getPose() == Pose.STANDING && !player.isPassenger()
-                && !player.isInWater() && player.input.forwardImpulse == 0 && player.input.leftImpulse == 0
-                && player.getDeltaMovement().horizontalDistanceSqr() < 1.0E-5;
-        idleSprintTicks = idle && player.isSprinting() ? Math.min(3, idleSprintTicks + 1) : 0;
+        Pose pose = player.getPose();
+        boolean stationary = GunUpdateGuard.isStationaryPose(pose == Pose.STANDING, pose == Pose.CROUCHING)
+                && player.onGround() && !player.isPassenger() && !player.isInWater()
+                && player.input.forwardImpulse == 0 && player.input.leftImpulse == 0
+                && player.getDeltaMovement().horizontalDistanceSqr() < 1.0E-4;
+        idleSprintTicks = stationary && player.isSprinting() ? Math.min(3, idleSprintTicks + 1) : 0;
         if (idleSprintTicks == 3 && (aim || shoot)) player.setSprinting(false);
 
         var client = IClientPlayerGunOperator.fromLocalPlayer(player);
         var data = client.getDataHolder();
         float progress = data.clientAimingProgress;
+        if (!Float.isFinite(progress)) {
+            data.clientAimingProgress = 0.0F;
+            progress = 0.0F;
+        }
         boolean stalled = GUARD.needsAimUpdate(data.clientAimingTimestamp, GunTime.nowMillis(),
                 client.isAim(), progress, data.clientStateLock);
         if (stalled && GunTime.shouldTick()) {
@@ -89,19 +97,27 @@ public final class GunStateRecovery {
             if (data.clientStateLock) data.tickStateLock();
             new LocalPlayerAim(data, player).tickAimingProgress();
         }
-        incompleteAimTicks = idle && aim && progress < 0.99F ? incompleteAimTicks + 1 : 0;
+        incompleteAimTicks = stationary && aim && (!client.isAim() || progress < 0.99F) ? incompleteAimTicks + 1 : 0;
         firedThisPress = shoot && (firedThisPress || lastShot == ShootResult.SUCCESS);
-        rejectedTicks = idle && shoot && !firedThisPress ? rejectedTicks + 1 : 0;
-        if (stalled || incompleteAimTicks == 24 || rejectedTicks == 12
-                || (idle && (lastShot == ShootResult.FORGE_EVENT_CANCEL || lastShot == ShootResult.IS_SPRINTING))) {
+        rejectedTicks = stationary && shoot && !firedThisPress ? rejectedTicks + 1 : 0;
+        boolean timedLock = data.isTimedStateLocked();
+        boolean notableShotReject = stationary && lastShot != null
+                && lastShot != ShootResult.SUCCESS && lastShot != ShootResult.NO_AMMO
+                && (lastShot != ShootResult.COOL_DOWN || timedLock || !data.isShootRecorded);
+        if (stalled || incompleteAimTicks == 16 || rejectedTicks == 8
+                || notableShotReject
+                || (stationary && (aim || shoot) && timedLock)) {
             long now = System.nanoTime();
             if (lastReport != 0 && now - lastReport < 2_000_000_000L) return;
             lastReport = now;
             var op = IGunOperator.fromLivingEntity(player);
-            LOGGER.debug("[KTEO gun] shot={} aimKey={} aim={} ads={} syncedAds={} missedTick={} lock={} sprint={} sprintTime={} crawl={} tuck={} draw={} reload={} bolt={}",
+            var parcool = ParCoolCompat.inspect(player);
+            LOGGER.debug("[KTEO gun] shot={} aimKey={} aim={} ads={} syncedAds={} missedTick={} lock={} timedLock={} shootRec={} sprint={} sprintTime={} crawl={} pose={} ground={} tuck={} draw={} reload={} bolt={} parcool={}/{}/{}",
                     lastShot, aim, client.isAim(), progress, op.getSynAimingProgress(), stalled, data.clientStateLock,
-                    player.isSprinting(), op.getSynSprintTime(), client.isCrawl(), TaczCompat.getTaczAdditionsGunTuckProgress(),
-                    op.getSynDrawCoolDown(), op.getSynReloadState().getStateType(), op.getSynIsBolting());
+                    timedLock, data.isShootRecorded, player.isSprinting(), op.getSynSprintTime(), client.isCrawl(),
+                    pose, player.onGround(), TaczCompat.getRawTaczAdditionsGunTuckProgress(),
+                    op.getSynDrawCoolDown(), op.getSynReloadState().getStateType(), op.getSynIsBolting(),
+                    parcool.blockingAction, parcool.fastRunning, parcool.crawling);
         }
     }
 
