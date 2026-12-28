@@ -65,6 +65,29 @@ public final class PresetStore {
         public String name;
         /** 槽位名（{@link com.tacz.guns.api.item.attachment.AttachmentType} 的枚举名）→ 配件 id。 */
         public Map<String, String> attachments = new LinkedHashMap<>();
+        /**
+         * 可选：实验性配件导轨与 AR 托芯精校偏移（槽位 key {@code "grip" / "stock" / "scope"} → 偏移参数）。
+         * 旧预设与旧分享码缺省为 {@code null}，完全向后兼容。
+         */
+        public Map<String, PresetCalibration> calibration;
+    }
+
+    /** 单槽位精校持久化结构（兼容旧版预设，缺省时按 0 偏移处理）。 */
+    public static final class PresetCalibration {
+        public float px;
+        public float norm;
+        public float travel;
+        public String att;
+
+        public PresetCalibration() {
+        }
+
+        public PresetCalibration(float px, float norm, float travel, String att) {
+            this.px = px;
+            this.norm = norm;
+            this.travel = travel;
+            this.att = att;
+        }
     }
 
     // ------------------------------------------------------------------ 读 / 写

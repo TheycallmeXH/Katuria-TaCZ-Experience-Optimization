@@ -15,6 +15,7 @@ import com.tacz.guns.client.resource.index.ClientAttachmentIndex;
 import com.tacz.guns.client.resource.index.ClientAttachmentVariantIndex;
 import com.txttext.taczlabs.config.fileconfig.IndicatorConfig;
 import com.txttext.taczlabs.mixin.crosshair.FirstPersonRenderGunEventAccessor;
+import com.mojang.math.Axis;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.nbt.CompoundTag;
@@ -27,6 +28,7 @@ import org.joml.Vector4f;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * Tracks the live 3D screen-space position of the gun's active optic / iron-sight reticle during ADS.
@@ -41,12 +43,19 @@ import java.util.Optional;
  */
 public final class AdsSightTracker {
     private static final long STALE_THRESHOLD_MS = 120L;
-    private static final float MAX_NDC_CLAMP = 0.55f;
-    private static final float MAX_REASONABLE_ORIGIN_OFFSET = 0.75f;
+    private static final float MAX_NDC_CLAMP = 0.28f;
+    private static final float MAX_REASONABLE_ORIGIN_OFFSET = 0.55f;
+    private static final float MAX_FORWARD_LATERAL_SIN = 0.14f;
+    private static final float MAX_NDC_STEP_PER_FRAME = 0.08f;
+    private static final double SMOOTH_TAU_SECONDS = 0.025;
+    private static final Pattern RECIPROCATING_BONE_PATTERN =
+            Pattern.compile("(?i).*(slide|bolt|charging|receiver_cover).*");
 
     private static volatile float lastNdcX = 0.0f;
     private static volatile float lastNdcY = 0.0f;
     private static volatile long lastCaptureMs = -1L;
+    private static long lastCaptureNanos = -1L;
+    private static ResourceLocation lastGunId = null;
 
     // Optional TaCZ 1.2.0 scope mount offset reflection cache (safely skipped on TaCZ 1.1.x)
     private static volatile boolean mountOffsetChecked = false;
@@ -59,6 +68,8 @@ public final class AdsSightTracker {
         lastNdcX = 0.0f;
         lastNdcY = 0.0f;
         lastCaptureMs = -1L;
+        lastCaptureNanos = -1L;
+        lastGunId = null;
     }
 
     /**
@@ -84,11 +95,15 @@ public final class AdsSightTracker {
 
         float aimProgress = IClientPlayerGunOperator.fromLocalPlayer(player).getClientAimingProgress(mc.getFrameTime());
         if (aimProgress <= 0.05f) {
-            lastNdcX = 0.0f;
-            lastNdcY = 0.0f;
-            lastCaptureMs = -1L;
+            reset();
             return;
         }
+
+        ResourceLocation gunId = iGun.getGunId(gunStack);
+        if (lastGunId != null && !lastGunId.equals(gunId)) {
+            reset();
+        }
+        lastGunId = gunId;
 
         Matrix4f sightViewMatrix = computeActiveSightViewMatrix(poseStack, gunModel, iGun, gunStack);
         if (sightViewMatrix == null) {
@@ -96,7 +111,7 @@ public final class AdsSightTracker {
         }
 
         // Guard against malformed gunpack bone hierarchies producing huge uncalibrated offsets at full ADS
-        if (aimProgress > 0.90f
+        if (aimProgress > 0.85f
                 && (Math.abs(sightViewMatrix.m30()) > MAX_REASONABLE_ORIGIN_OFFSET
                 || Math.abs(sightViewMatrix.m31()) > MAX_REASONABLE_ORIGIN_OFFSET)) {
             lastNdcX = 0.0f;
@@ -112,10 +127,63 @@ public final class AdsSightTracker {
 
         float[] ndc = projectSightToNdc(sightViewMatrix, projection, focalDistance);
         if (ndc != null) {
-            lastNdcX = ndc[0];
-            lastNdcY = ndc[1];
+            long nowNanos = System.nanoTime();
+            if (lastCaptureNanos < 0L || (nowNanos - lastCaptureNanos) > 150_000_000L) {
+                lastNdcX = ndc[0];
+                lastNdcY = ndc[1];
+            } else {
+                double dt = Math.max(0.0, Math.min(0.05, (nowNanos - lastCaptureNanos) * 1.0E-9));
+                float alpha = (float) (1.0 - Math.exp(-dt / SMOOTH_TAU_SECONDS));
+                float dx = clampStep(ndc[0] - lastNdcX, MAX_NDC_STEP_PER_FRAME);
+                float dy = clampStep(ndc[1] - lastNdcY, MAX_NDC_STEP_PER_FRAME);
+                lastNdcX = Math.max(-MAX_NDC_CLAMP, Math.min(MAX_NDC_CLAMP, lastNdcX + dx * alpha));
+                lastNdcY = Math.max(-MAX_NDC_CLAMP, Math.min(MAX_NDC_CLAMP, lastNdcY + dy * alpha));
+            }
+            lastCaptureNanos = nowNanos;
             lastCaptureMs = System.currentTimeMillis();
         }
+    }
+
+    private static float clampStep(float delta, float maxStep) {
+        if (!Float.isFinite(delta)) {
+            return 0.0f;
+        }
+        return Math.max(-maxStep, Math.min(maxStep, delta));
+    }
+
+    /**
+     * Applies a gun bone's transform onto {@code poseStack}, automatically stripping animated
+     * blowback offsets/rotations from reciprocating {@code slide}/{@code bolt} bones so pistol
+     * slide kickback never causes the ADS hitmarker to jump.
+     */
+    private static void applyStabilizedPartTransform(PoseStack poseStack, BedrockPart part) {
+        if (part == null) {
+            return;
+        }
+        if (isReciprocatingSlideOrBolt(part.name)) {
+            poseStack.translate(part.x / 16.0F, part.y / 16.0F, part.z / 16.0F);
+            float rz = part.getInitRotZ();
+            float ry = part.getInitRotY();
+            float rx = part.getInitRotX();
+            if (rz != 0.0F) {
+                poseStack.mulPose(Axis.ZP.rotation(rz));
+            }
+            if (ry != 0.0F) {
+                poseStack.mulPose(Axis.YP.rotation(ry));
+            }
+            if (rx != 0.0F) {
+                poseStack.mulPose(Axis.XP.rotation(rx));
+            }
+            if (part.xScale != 1.0F || part.yScale != 1.0F || part.zScale != 1.0F) {
+                poseStack.scale(part.xScale, part.yScale, part.zScale);
+            }
+            return;
+        }
+        part.translateAndRotateAndScale(poseStack);
+    }
+
+    public static boolean isReciprocatingSlideOrBolt(String boneName) {
+        return boneName != null && !boneName.isEmpty() && RECIPROCATING_BONE_PATTERN.matcher(boneName).matches();
     }
 
     /**
@@ -138,7 +206,7 @@ public final class AdsSightTracker {
         try {
             if (!DefaultAssets.isEmptyAttachmentId(scopeId) && gunModel.getScopePosPath() != null) {
                 for (BedrockPart part : gunModel.getScopePosPath()) {
-                    part.translateAndRotateAndScale(poseStack);
+                    applyStabilizedPartTransform(poseStack, part);
                 }
 
                 ItemStack scopeStack = iGun.getAttachment(gunStack, AttachmentType.SCOPE);
@@ -188,7 +256,7 @@ public final class AdsSightTracker {
             List<BedrockPart> ironSightPath = gunModel.getIronSightPath();
             if (ironSightPath != null && !ironSightPath.isEmpty()) {
                 for (BedrockPart part : ironSightPath) {
-                    part.translateAndRotateAndScale(poseStack);
+                    applyStabilizedPartTransform(poseStack, part);
                 }
                 return new Matrix4f(poseStack.last().pose());
             }
@@ -262,9 +330,15 @@ public final class AdsSightTracker {
             forward.negate();
         }
 
-        float px = ox + forward.x * focalDistance;
-        float py = oy + forward.y * focalDistance;
-        float pz = oz + forward.z * focalDistance;
+        // Softly compress extreme short-frame angular spikes (such as pistol slide/muzzle flip)
+        // while preserving 1:1 tracking for normal ADS sway, FreeAim, and recoil drift.
+        float safeFx = (float) (MAX_FORWARD_LATERAL_SIN * Math.tanh(forward.x / MAX_FORWARD_LATERAL_SIN));
+        float safeFy = (float) (MAX_FORWARD_LATERAL_SIN * Math.tanh(forward.y / MAX_FORWARD_LATERAL_SIN));
+        float safeFz = -(float) Math.sqrt(Math.max(0.01f, 1.0f - safeFx * safeFx - safeFy * safeFy));
+
+        float px = ox + safeFx * focalDistance;
+        float py = oy + safeFy * focalDistance;
+        float pz = oz + safeFz * focalDistance;
 
         if (pz >= -0.02f) {
             return null;

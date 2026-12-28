@@ -1,10 +1,14 @@
 package com.ztweaks.client;
 
+import com.katuria.taczopt.calibration.AttachmentCalibrationData;
+import com.katuria.taczopt.calibration.CalibrationConfig;
+import com.katuria.taczopt.calibration.CalibrationSlot;
 import com.tacz.guns.api.item.IAttachment;
 import com.tacz.guns.api.item.IGun;
 import com.tacz.guns.api.item.attachment.AttachmentType;
 import com.tacz.guns.api.item.builder.AttachmentItemBuilder;
 import com.ztweaks.config.ZtConfig;
+import com.ztweaks.preset.PresetStore;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.nbt.CompoundTag;
@@ -26,7 +30,8 @@ public final class VirtualAssembly {
         ATTACHMENT,
         ADAPTER,
         VARIANT,
-        PRESET
+        PRESET,
+        CALIBRATION
     }
 
     private static Mode mode = Mode.NONE;
@@ -38,7 +43,16 @@ public final class VirtualAssembly {
     @Nullable
     private static Map<String, String> presetAttachments = null;
     @Nullable
+    private static Map<String, PresetStore.PresetCalibration> presetCalibration = null;
+    @Nullable
     private static String presetLabel = null;
+    @Nullable
+    private static CalibrationSlot calSlot = null;
+    private static float calOffsetPx = 0.0F;
+    private static float calNorm = 0.0F;
+    private static float calTravel = 0.0F;
+    @Nullable
+    private static ResourceLocation calAttachmentId = null;
 
     // 渲染管线每帧都会来问一次，按"基准枪 NBT + 预览目标"缓存克隆栈
     @Nullable
@@ -111,11 +125,22 @@ public final class VirtualAssembly {
 
     /** 悬停预设管理器中的某份预设时，在 3D 武器上整套实时预览所有配件。 */
     public static void setPresetPreview(@Nullable String name, @Nullable Map<String, String> attachments) {
+        setPresetPreview(name, attachments, null);
+    }
+
+    /** 悬停预设管理器中的某份预设时，在 3D 武器上整套实时预览所有配件与精校偏移。 */
+    public static void setPresetPreview(
+            @Nullable String name,
+            @Nullable Map<String, String> attachments,
+            @Nullable Map<String, PresetStore.PresetCalibration> calibration
+    ) {
         if (attachments == null) {
             clear();
             return;
         }
-        if (mode == Mode.PRESET && Objects.equals(presetLabel, name) && Objects.equals(presetAttachments, attachments)) {
+        if (mode == Mode.PRESET && Objects.equals(presetLabel, name)
+                && Objects.equals(presetAttachments, attachments)
+                && Objects.equals(presetCalibration, calibration)) {
             return;
         }
         mode = Mode.PRESET;
@@ -123,14 +148,54 @@ public final class VirtualAssembly {
         targetId = null;
         candidate = null;
         presetAttachments = new LinkedHashMap<>(attachments);
+        presetCalibration = calibration == null ? null : new LinkedHashMap<>(calibration);
         presetLabel = name;
+        calSlot = null;
         invalidate();
+    }
+
+    /** 拖拽实验性导轨/托芯精校滑块时实时预览 3D 偏移与属性对比。 */
+    public static void setCalibrationPreview(
+            @Nullable CalibrationSlot slot,
+            float offsetPx,
+            float norm,
+            float travelScale,
+            @Nullable ResourceLocation attachmentId
+    ) {
+        if (slot == null) {
+            clear();
+            return;
+        }
+        if (mode == Mode.CALIBRATION && calSlot == slot
+                && Math.abs(calOffsetPx - offsetPx) < 1.0E-4F
+                && Math.abs(calNorm - norm) < 1.0E-4F
+                && Objects.equals(calAttachmentId, attachmentId)) {
+            return;
+        }
+        mode = Mode.CALIBRATION;
+        type = slot.attachmentType();
+        targetId = attachmentId;
+        candidate = null;
+        presetAttachments = null;
+        presetCalibration = null;
+        presetLabel = null;
+        calSlot = slot;
+        calOffsetPx = offsetPx;
+        calNorm = norm;
+        calTravel = travelScale;
+        calAttachmentId = attachmentId;
+        invalidate();
+    }
+
+    public static boolean isCalibrationPreviewActive() {
+        return mode == Mode.CALIBRATION && calSlot != null;
     }
 
     /** 取消预览，立刻还原为真枪。 */
     public static void clear() {
         if (mode == Mode.NONE && type == AttachmentType.NONE && targetId == null
-                && presetAttachments == null && cachedClone == null) {
+                && presetAttachments == null && presetCalibration == null
+                && calSlot == null && cachedClone == null) {
             return;
         }
         mode = Mode.NONE;
@@ -138,13 +203,19 @@ public final class VirtualAssembly {
         targetId = null;
         candidate = null;
         presetAttachments = null;
+        presetCalibration = null;
         presetLabel = null;
+        calSlot = null;
+        calOffsetPx = 0.0F;
+        calNorm = 0.0F;
+        calTravel = 0.0F;
+        calAttachmentId = null;
         invalidate();
     }
 
     /** 供渲染入口 mixin 调用：返回该帧应当渲染的枪栈。 */
     public static ItemStack previewStack(ItemStack incoming) {
-        if (!ZtConfig.VIRTUAL_ASSEMBLY.get()) {
+        if (mode != Mode.CALIBRATION && !ZtConfig.VIRTUAL_ASSEMBLY.get()) {
             return incoming;
         }
         Minecraft minecraft = Minecraft.getInstance();
@@ -161,6 +232,9 @@ public final class VirtualAssembly {
             return incoming;
         }
         if (mode == Mode.PRESET && presetAttachments == null) {
+            return incoming;
+        }
+        if (mode == Mode.CALIBRATION && (calSlot == null || !CalibrationConfig.isClientFeatureActive())) {
             return incoming;
         }
         hits++;
@@ -193,6 +267,7 @@ public final class VirtualAssembly {
                 case ADAPTER -> Tacz120Compat.applySlotAdapterToClone(clone, type, targetId);
                 case VARIANT -> Tacz120Compat.applyVariantToClone(clone, iGun, type, targetId);
                 case PRESET -> {
+                    AttachmentCalibrationData.clearAll(clone);
                     for (AttachmentType slotType : AttachmentType.values()) {
                         if (slotType == AttachmentType.NONE || !iGun.allowAttachmentType(clone, slotType)) {
                             continue;
@@ -208,6 +283,30 @@ public final class VirtualAssembly {
                                     iGun.installAttachment(clone, att);
                                 }
                             }
+                        }
+                    }
+                    if (presetCalibration != null && CalibrationConfig.isClientFeatureActive()) {
+                        for (CalibrationSlot cSlot : CalibrationSlot.values()) {
+                            PresetStore.PresetCalibration pc = presetCalibration.get(cSlot.nbtKey());
+                            if (pc != null && (Math.abs(pc.px) > 1.0E-4F || Math.abs(pc.norm) > 1.0E-4F)) {
+                                ResourceLocation installedId = iGun.getAttachmentId(clone, cSlot.attachmentType());
+                                if (installedId != null) {
+                                    AttachmentCalibrationData.write(
+                                            clone, cSlot, pc.px, pc.norm, pc.travel, installedId);
+                                }
+                            }
+                        }
+                    }
+                }
+                case CALIBRATION -> {
+                    if (calSlot != null) {
+                        if (Math.abs(calOffsetPx) <= 1.0E-4F && Math.abs(calNorm) <= 1.0E-4F) {
+                            AttachmentCalibrationData.clearSlot(clone, calSlot);
+                        } else {
+                            ResourceLocation attId = calAttachmentId != null
+                                    ? calAttachmentId
+                                    : iGun.getAttachmentId(clone, calSlot.attachmentType());
+                            AttachmentCalibrationData.write(clone, calSlot, calOffsetPx, calNorm, calTravel, attId);
                         }
                     }
                 }

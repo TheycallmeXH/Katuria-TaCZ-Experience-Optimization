@@ -1,6 +1,8 @@
 package com.katuria.taczopt.recoil;
 
 import com.katuria.taczopt.GunWeight;
+import com.katuria.taczopt.breath.HoldBreathRuntime;
+import com.katuria.taczopt.calibration.client.AttachmentCalibrationClient;
 import com.tacz.guns.api.item.IGun;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
@@ -68,6 +70,9 @@ final class ArmFatigueRuntime {
                 shake,
                 RecoilCurveConfig.fatigueStrength,
                 HandyCamCompat.scale(mc.options.getCameraType()));
+        double steadyAttenuation = Math.max(0.0, 1.0 - HoldBreathRuntime.getSteadiness());
+        gain *= steadyAttenuation;
+        gain *= AttachmentCalibrationClient.evaluateClientStats(player.getMainHandItem()).armFatigueMultiplier();
         if (gain <= 0) return;
         // Bounded, zero-centred motion. Never write back to the shooter or the recoil spline.
         ArmFatigue.SwayAngles sway = ArmFatigue.sampleAngles(t, gain, RecoilCurveConfig.fatigueFrequencyScale);

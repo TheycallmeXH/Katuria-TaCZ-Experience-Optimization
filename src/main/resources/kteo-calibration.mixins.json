@@ -1,0 +1,20 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.katuria.taczopt.mixin.calibration",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "katuria_tacz_opt.refmap.json",
+  "mixins": [
+    "ParameterizedCachePairAccessor",
+    "AttachmentCachePropertyMixin"
+  ],
+  "client": [
+    "AttachmentRenderCalibrationMixin",
+    "BedrockGunModelCalibrationMixin",
+    "ExternalGunVboCalibrationMixin",
+    "GripLeftHandCalibrationMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

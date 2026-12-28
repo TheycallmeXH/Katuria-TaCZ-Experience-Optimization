@@ -8,9 +8,12 @@
   "mixins": [],
   "client": [
     "ftt.FttGunReplayCompatMixin",
+    "ftt.FttGunTuckCompatMixin",
     "ftt.FttBodyTurnCompatMixin",
     "ftt.FttProneCorrectionCompatMixin",
-    "ftt.FttPlayerAnimatorCompatMixin"
+    "ftt.FttPlayerAnimatorCompatMixin",
+    "handycam.HandyCamShakeCompatMixin",
+    "parcool.ParCoolFastRunLeanCompatMixin"
   ],
   "server": [],
   "injectors": {

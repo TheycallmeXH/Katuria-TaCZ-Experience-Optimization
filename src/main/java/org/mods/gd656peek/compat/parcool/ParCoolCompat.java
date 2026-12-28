@@ -453,6 +453,73 @@ public final class ParCoolCompat {
     }
 
     /**
+     * Returns {@code true} when ParCool should retain natural body yaw rotation ({@code yBodyRot})
+     * instead of {@code tacz_first_to_third}'s {@code BodyTurn.begin} forcing {@code yBodyRot = yHeadRot}.
+     * <p>
+     * Includes blocking parkour/crawl animations AND ParCool {@code FastRun}/{@code SuperSprint} so
+     * diagonal sprinting turns and banks the torso naturally (matching vanilla held items).
+     */
+    public static boolean shouldYieldFirstToThirdBodyTurn(Player player) {
+        if (player == null) {
+            return false;
+        }
+        Snapshot snapshot = inspect(player);
+        if (snapshot.fastRunning || snapshot.blockingAction || snapshot.crawling) {
+            return true;
+        }
+        if (!isClientDist() || !ensureClientAnimInitialized()) {
+            return false;
+        }
+        if (clientAnimV4Available) {
+            return inspectV4AnimatorState(player, snapshot, true);
+        }
+        AnimationKind kind = legacyAnimation(player, snapshot);
+        return kind == AnimationKind.FAST_RUN || isFullBodyOverrideKind(kind);
+    }
+
+    /**
+     * Corrects ParCool 3.x {@code FastRunningAnimator.rotatePost}'s roll lean direction during
+     * diagonal sprinting ({@code W+D} / {@code W+A}).
+     * <p>
+     * ParCool computes bank roll from {@code sin(headYaw - bodyYaw)}, which banks correctly when
+     * steering straight sprints with the mouse ({@code headYaw} leads {@code bodyYaw}) but inverts
+     * during diagonal strafing ({@code bodyYaw} turns right to {@code +45°} while {@code headYaw}
+     * stays at {@code 0°}, producing a negative roll that leans the torso hard LEFT while running
+     * RIGHT). When active diagonal strafing is detected, this method aligns the bank sign with the
+     * actual lateral travel direction while leaving pure mouse-steered turns untouched.
+     */
+    public static float adjustFastRunLeanRollDegrees(
+            float rawRollDeg,
+            float strafeInputXxa,
+            double velDx,
+            double velDz,
+            float headYawDeg
+    ) {
+        if (!Float.isFinite(rawRollDeg) || Math.abs(rawRollDeg) < 1.0E-4F) {
+            return 0.0F;
+        }
+        // In Minecraft, player.xxa > 0 is LEFT (A key) and player.xxa < 0 is RIGHT (D key).
+        float desiredRightSign = 0.0F;
+        if (Math.abs(strafeInputXxa) > 0.10F) {
+            desiredRightSign = strafeInputXxa < 0.0F ? 1.0F : -1.0F;
+        } else {
+            double speed = Math.hypot(velDx, velDz);
+            if (speed > 0.025) {
+                double yawRad = Math.toRadians(headYawDeg);
+                double right = -Math.cos(yawRad) * velDx - Math.sin(yawRad) * velDz;
+                if (Math.abs(right) > speed * 0.25) {
+                    desiredRightSign = right > 0.0 ? 1.0F : -1.0F;
+                }
+            }
+        }
+        if (desiredRightSign != 0.0F && (rawRollDeg * desiredRightSign) < 0.0F) {
+            float corrected = -rawRollDeg * 0.72F;
+            return Math.max(-18.0F, Math.min(18.0F, corrected));
+        }
+        return rawRollDeg;
+    }
+
+    /**
      * Returns {@code true} when ParCool 4.x's {@code PlayerRendererMixin.onSetupRotationsHead}
      * cancels vanilla {@code setupRotations} and applies its own {@code BODY} quaternion rotation.
      * <p>

@@ -5,6 +5,10 @@ import com.katuria.taczopt.animation.door.DoorAnimationConfig;
 import com.katuria.taczopt.animation.door.DoorInteractionGlobalState;
 import com.katuria.taczopt.animation.door.DoorInteractionNetwork;
 import com.katuria.taczopt.animation.legs.LegMovementConfig;
+import com.katuria.taczopt.breath.HoldBreathConfig;
+import com.katuria.taczopt.calibration.CalibrationConfig;
+import com.katuria.taczopt.calibration.CalibrationNetwork;
+import com.katuria.taczopt.compat.tuck.ThirdPersonGunTuckConfig;
 import com.katuria.taczopt.muzzle.MuzzleHeatConfig;
 import com.katuria.taczopt.muzzle.MuzzleHeatProfile;
 import com.katuria.taczopt.muzzle.MuzzleHeatSettings;
@@ -99,13 +103,17 @@ public final class UnifiedConfigScreenFactory {
 
             Config.saveToSpecAndBake();
             RecoilCurveConfig.saveToSpecAndBake();
+            HoldBreathConfig.saveToSpecAndBake();
+            ThirdPersonGunTuckConfig.saveToSpecAndBake();
             muzzleHeatDraft.saveToConfig();
             LegMovementConfig.saveToSpecAndBake();
             RunBrakeConfig.saveToSpecAndBake();
             DoorAnimationConfig.saveClientToSpecAndBake();
+            CalibrationConfig.saveClientToSpecAndBake();
             if (!remoteMultiplayer) {
                 ServerConfig.saveToSpecAndBake();
                 DoorAnimationConfig.saveCommonToSpecAndBake();
+                CalibrationConfig.saveCommonToSpecAndBake();
                 MinecraftServer integrated = mc.getSingleplayerServer();
                 if (integrated != null) {
                     integrated.execute(() -> {
@@ -114,10 +122,12 @@ public final class UnifiedConfigScreenFactory {
                                 integrated,
                                 DoorInteractionGlobalState.isServerEnabled(integrated)
                         );
+                        CalibrationNetwork.broadcastPolicy(integrated);
                     });
                 } else {
                     PeekHandler.updateServerConfigSnapshot(ServerConfig.createSnapshot());
                     DoorInteractionGlobalState.setClientServerAllowed(DoorAnimationConfig.serverAllowDoorAnimation);
+                    CalibrationConfig.resetSyncedServerPolicy();
                 }
             }
         });
@@ -645,6 +655,43 @@ public final class UnifiedConfigScreenFactory {
                 .setSaveConsumer(ZtConfig.PROS_CONS_MODE::set)
                 .build());
         tab.addEntry(lookSub.build());
+
+        // Sub: [Experimental] Attachment Rail & AR Buffer-Tube Calibration
+        SubCategoryBuilder calibrationSub = entry.startSubCategory(
+                Component.translatable("config.katuria_tacz_opt.sub.calibration")
+        ).setExpanded(true);
+        calibrationSub.add(entry.startTextDescription(
+                Component.translatable("config.katuria_tacz_opt.calibration.experimental_notice")
+        ).build());
+        calibrationSub.add(entry.startBooleanToggle(
+                        Component.translatable("config.katuria_tacz_opt.calibration.enabled"),
+                        CalibrationConfig.clientEnabled)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.calibration.enabled.desc"))
+                .setSaveConsumer(v -> CalibrationConfig.clientEnabled = v)
+                .build());
+        calibrationSub.add(entry.startBooleanToggle(
+                        Component.translatable("config.katuria_tacz_opt.calibration.snap_notches"),
+                        CalibrationConfig.snapToNotches)
+                .setDefaultValue(false)
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.calibration.snap_notches.desc"))
+                .setSaveConsumer(v -> CalibrationConfig.snapToNotches = v)
+                .build());
+        calibrationSub.add(entry.startBooleanToggle(
+                        Component.translatable("config.katuria_tacz_opt.calibration.grip_hand_follow"),
+                        CalibrationConfig.gripLeftHandFollow)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.calibration.grip_hand_follow.desc"))
+                .setSaveConsumer(v -> CalibrationConfig.gripLeftHandFollow = v)
+                .build());
+        calibrationSub.add(entry.startDoubleField(
+                        Component.translatable("config.katuria_tacz_opt.calibration.grip_hand_strength"),
+                        CalibrationConfig.gripLeftHandFollowStrength)
+                .setDefaultValue(0.85).setMin(0.0).setMax(1.0)
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.calibration.grip_hand_strength.desc"))
+                .setSaveConsumer(v -> CalibrationConfig.gripLeftHandFollowStrength = v)
+                .build());
+        tab.addEntry(calibrationSub.build());
 
         // Sub: Orbit Camera Tuning & Diagnostics (collapsed by default)
         SubCategoryBuilder orbitDebugSub = entry.startSubCategory(
@@ -1672,6 +1719,206 @@ public final class UnifiedConfigScreenFactory {
                 .setSaveConsumer(v -> RecoilCurveConfig.crouchEffort = v)
                 .build());
         tab.addEntry(handyCamSub.build());
+
+        // Sub: Tactical Hold Breath (HandyCam & ADS Stabilization)
+        String breathKey = "config.katuria_tacz_opt.breath";
+        SubCategoryBuilder breathSub = entry.startSubCategory(
+                Component.translatable("config.katuria_tacz_opt.sub.hold_breath")
+        ).setExpanded(true);
+        breathSub.add(entry.startBooleanToggle(
+                        Component.translatable(breathKey + ".enabled"),
+                        HoldBreathConfig.enabled)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable(breathKey + ".enabled.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.enabled = v)
+                .build());
+        breathSub.add(entry.startEnumSelector(
+                        Component.translatable(breathKey + ".input_mode"),
+                        HoldBreathConfig.InputMode.class,
+                        HoldBreathConfig.inputMode)
+                .setDefaultValue(HoldBreathConfig.InputMode.HOLD)
+                .setTooltip(Component.translatable(breathKey + ".input_mode.desc"))
+                .setEnumNameProvider(v -> Component.translatable(breathKey + ".input_mode." + v.name().toLowerCase(Locale.ROOT)))
+                .setSaveConsumer(v -> HoldBreathConfig.inputMode = v)
+                .build());
+        breathSub.add(entry.startBooleanToggle(
+                        Component.translatable(breathKey + ".require_ads"),
+                        HoldBreathConfig.requireAds)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable(breathKey + ".require_ads.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.requireAds = v)
+                .build());
+        breathSub.add(entry.startDoubleField(
+                        Component.translatable(breathKey + ".base_duration"),
+                        HoldBreathConfig.baseDurationSeconds)
+                .setDefaultValue(5.0).setMin(1.0).setMax(20.0)
+                .setTooltip(Component.translatable(breathKey + ".base_duration.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.baseDurationSeconds = v)
+                .build());
+        breathSub.add(entry.startDoubleField(
+                        Component.translatable(breathKey + ".crouch_multiplier"),
+                        HoldBreathConfig.crouchDurationMultiplier)
+                .setDefaultValue(1.35).setMin(1.0).setMax(2.5)
+                .setTooltip(Component.translatable(breathKey + ".crouch_multiplier.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.crouchDurationMultiplier = v)
+                .build());
+        breathSub.add(entry.startDoubleField(
+                        Component.translatable(breathKey + ".prone_multiplier"),
+                        HoldBreathConfig.proneDurationMultiplier)
+                .setDefaultValue(1.75).setMin(1.0).setMax(3.0)
+                .setTooltip(Component.translatable(breathKey + ".prone_multiplier.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.proneDurationMultiplier = v)
+                .build());
+        breathSub.add(entry.startDoubleField(
+                        Component.translatable(breathKey + ".weight_impact"),
+                        HoldBreathConfig.weightImpact)
+                .setDefaultValue(1.0).setMin(0.0).setMax(2.0)
+                .setTooltip(Component.translatable(breathKey + ".weight_impact.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.weightImpact = v)
+                .build());
+        breathSub.add(entry.startDoubleField(
+                        Component.translatable(breathKey + ".rest_cooldown"),
+                        HoldBreathConfig.restCooldownSeconds)
+                .setDefaultValue(3.0).setMin(0.5).setMax(15.0)
+                .setTooltip(Component.translatable(breathKey + ".rest_cooldown.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.restCooldownSeconds = v)
+                .build());
+        breathSub.add(entry.startDoubleField(
+                        Component.translatable(breathKey + ".min_rest_cooldown"),
+                        HoldBreathConfig.minRestCooldownSeconds)
+                .setDefaultValue(1.2).setMin(0.0).setMax(10.0)
+                .setTooltip(Component.translatable(breathKey + ".min_rest_cooldown.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.minRestCooldownSeconds = v)
+                .build());
+        breathSub.add(entry.startDoubleField(
+                        Component.translatable(breathKey + ".recovery_seconds"),
+                        HoldBreathConfig.recoverySeconds)
+                .setDefaultValue(5.0).setMin(1.0).setMax(20.0)
+                .setTooltip(Component.translatable(breathKey + ".recovery_seconds.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.recoverySeconds = v)
+                .build());
+        breathSub.add(entry.startDoubleField(
+                        Component.translatable(breathKey + ".min_resume_fraction"),
+                        HoldBreathConfig.minResumeFraction)
+                .setDefaultValue(0.25).setMin(0.05).setMax(1.0)
+                .setTooltip(Component.translatable(breathKey + ".min_resume_fraction.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.minResumeFraction = v)
+                .build());
+        breathSub.add(entry.startDoubleField(
+                        Component.translatable(breathKey + ".engage_seconds"),
+                        HoldBreathConfig.engageSeconds)
+                .setDefaultValue(0.20).setMin(0.05).setMax(0.60)
+                .setTooltip(Component.translatable(breathKey + ".engage_seconds.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.engageSeconds = v)
+                .build());
+        breathSub.add(entry.startDoubleField(
+                        Component.translatable(breathKey + ".release_seconds"),
+                        HoldBreathConfig.releaseSeconds)
+                .setDefaultValue(0.30).setMin(0.05).setMax(0.80)
+                .setTooltip(Component.translatable(breathKey + ".release_seconds.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.releaseSeconds = v)
+                .build());
+        breathSub.add(entry.startBooleanToggle(
+                        Component.translatable(breathKey + ".cancel_on_damage"),
+                        HoldBreathConfig.cancelOnDamage)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable(breathKey + ".cancel_on_damage.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.cancelOnDamage = v)
+                .build());
+        breathSub.add(entry.startDoubleField(
+                        Component.translatable(breathKey + ".exhale_gasp"),
+                        HoldBreathConfig.exhaleGaspStrength)
+                .setDefaultValue(0.55).setMin(0.0).setMax(2.0)
+                .setTooltip(Component.translatable(breathKey + ".exhale_gasp.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.exhaleGaspStrength = v)
+                .build());
+        breathSub.add(entry.startBooleanToggle(
+                        Component.translatable(breathKey + ".suppress_crosshair_sway"),
+                        HoldBreathConfig.suppressHandyCamCrosshairSway)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable(breathKey + ".suppress_crosshair_sway.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.suppressHandyCamCrosshairSway = v)
+                .build());
+        breathSub.add(entry.startBooleanToggle(
+                        Component.translatable(breathKey + ".show_hud"),
+                        HoldBreathConfig.showHudBar)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable(breathKey + ".show_hud.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.showHudBar = v)
+                .build());
+        breathSub.add(entry.startEnumSelector(
+                        Component.translatable(breathKey + ".hud_position"),
+                        HoldBreathConfig.HudPosition.class,
+                        HoldBreathConfig.hudPosition)
+                .setDefaultValue(HoldBreathConfig.HudPosition.RIGHT_EDGE)
+                .setTooltip(Component.translatable(breathKey + ".hud_position.desc"))
+                .setEnumNameProvider(v -> Component.translatable(breathKey + ".hud_position." + v.name().toLowerCase(Locale.ROOT)))
+                .setSaveConsumer(v -> HoldBreathConfig.hudPosition = v)
+                .build());
+        breathSub.add(entry.startIntSlider(
+                        Component.translatable(breathKey + ".hud_offset_x"),
+                        HoldBreathConfig.hudBarOffsetX, -400, 400)
+                .setDefaultValue(0)
+                .setTooltip(Component.translatable(breathKey + ".hud_offset_x.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.hudBarOffsetX = v)
+                .build());
+        breathSub.add(entry.startIntSlider(
+                        Component.translatable(breathKey + ".hud_offset_y"),
+                        HoldBreathConfig.hudBarOffsetY, -300, 300)
+                .setDefaultValue(0)
+                .setTooltip(Component.translatable(breathKey + ".hud_offset_y.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.hudBarOffsetY = v)
+                .build());
+        breathSub.add(entry.startDoubleField(
+                        Component.translatable(breathKey + ".hud_opacity"),
+                        HoldBreathConfig.hudBarOpacity)
+                .setDefaultValue(0.85).setMin(0.10).setMax(1.0)
+                .setTooltip(Component.translatable(breathKey + ".hud_opacity.desc"))
+                .setSaveConsumer(v -> HoldBreathConfig.hudBarOpacity = v)
+                .build());
+        tab.addEntry(breathSub.build());
+
+        // Sub: Third-Person Gun Tuck (TaCZ Additions x First-to-Third)
+        String tuckKey = "config.katuria_tacz_opt.tuck_3p";
+        SubCategoryBuilder tuckSub = entry.startSubCategory(
+                Component.translatable("config.katuria_tacz_opt.sub.tuck_3p")
+        ).setExpanded(true);
+        tuckSub.add(entry.startBooleanToggle(
+                        Component.translatable(tuckKey + ".enabled"),
+                        ThirdPersonGunTuckConfig.enabled)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable(tuckKey + ".enabled.desc"))
+                .setSaveConsumer(v -> ThirdPersonGunTuckConfig.enabled = v)
+                .build());
+        tuckSub.add(entry.startBooleanToggle(
+                        Component.translatable(tuckKey + ".remote_players"),
+                        ThirdPersonGunTuckConfig.includeRemotePlayers)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable(tuckKey + ".remote_players.desc"))
+                .setSaveConsumer(v -> ThirdPersonGunTuckConfig.includeRemotePlayers = v)
+                .build());
+        tuckSub.add(entry.startDoubleField(
+                        Component.translatable(tuckKey + ".angle_scale"),
+                        ThirdPersonGunTuckConfig.angleScale)
+                .setDefaultValue(0.90).setMin(0.10).setMax(1.50)
+                .setTooltip(Component.translatable(tuckKey + ".angle_scale.desc"))
+                .setSaveConsumer(v -> ThirdPersonGunTuckConfig.angleScale = v)
+                .build());
+        tuckSub.add(entry.startDoubleField(
+                        Component.translatable(tuckKey + ".translate_scale"),
+                        ThirdPersonGunTuckConfig.translateScale)
+                .setDefaultValue(0.26).setMin(0.00).setMax(1.00)
+                .setTooltip(Component.translatable(tuckKey + ".translate_scale.desc"))
+                .setSaveConsumer(v -> ThirdPersonGunTuckConfig.translateScale = v)
+                .build());
+        tuckSub.add(entry.startDoubleField(
+                        Component.translatable(tuckKey + ".pivot_z"),
+                        ThirdPersonGunTuckConfig.pivotZ)
+                .setDefaultValue(0.38).setMin(0.00).setMax(0.80)
+                .setTooltip(Component.translatable(tuckKey + ".pivot_z.desc"))
+                .setSaveConsumer(v -> ThirdPersonGunTuckConfig.pivotZ = v)
+                .build());
+        tab.addEntry(tuckSub.build());
     }
 
     // =========================================================================
@@ -1858,6 +2105,39 @@ public final class UnifiedConfigScreenFactory {
                 })
                 .build());
         serverCat.addEntry(doorServerSub.build());
+
+        SubCategoryBuilder calibrationServerSub = entry.startSubCategory(
+                Component.translatable("config.katuria_tacz_opt.sub.calibration_server")
+        ).setExpanded(true);
+        boolean displayCalServerAllowed = remoteMultiplayer
+                ? CalibrationConfig.isClientServerAllowed()
+                : CalibrationConfig.serverAllowCalibration;
+        double displayCalStatScale = remoteMultiplayer
+                ? CalibrationConfig.getEffectiveStatScale(true)
+                : CalibrationConfig.serverStatScale;
+        calibrationServerSub.add(entry.startBooleanToggle(
+                        Component.translatable("config.katuria_tacz_opt.calibration.server_allow"),
+                        displayCalServerAllowed)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.calibration.server_allow.desc"))
+                .setSaveConsumer(v -> {
+                    if (!remoteMultiplayer) {
+                        CalibrationConfig.serverAllowCalibration = v;
+                    }
+                })
+                .build());
+        calibrationServerSub.add(entry.startDoubleField(
+                        Component.translatable("config.katuria_tacz_opt.calibration.server_stat_scale"),
+                        displayCalStatScale)
+                .setDefaultValue(1.0).setMin(0.0).setMax(2.0)
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.calibration.server_stat_scale.desc"))
+                .setSaveConsumer(v -> {
+                    if (!remoteMultiplayer) {
+                        CalibrationConfig.serverStatScale = v;
+                    }
+                })
+                .build());
+        serverCat.addEntry(calibrationServerSub.build());
     }
 
     private static AbstractConfigListEntry<CrosshairType> buildWeaponSelector(

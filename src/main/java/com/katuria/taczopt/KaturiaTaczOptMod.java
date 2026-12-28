@@ -4,6 +4,8 @@ import com.katuria.taczopt.animation.brake.RunBrakeNetwork;
 import com.katuria.taczopt.animation.door.DoorAnimationConfig;
 import com.katuria.taczopt.animation.door.DoorInteractionController;
 import com.katuria.taczopt.animation.door.DoorInteractionNetwork;
+import com.katuria.taczopt.calibration.CalibrationConfig;
+import com.katuria.taczopt.calibration.CalibrationNetwork;
 import com.katuria.taczopt.client.KteoClientInit;
 import com.mojang.logging.LogUtils;
 import net.minecraftforge.fml.loading.FMLEnvironment;
@@ -56,7 +58,13 @@ public final class KaturiaTaczOptMod {
                 DoorAnimationConfig.COMMON_SPEC,
                 MOD_ID + "/door_anim_server.toml"
         );
+        ModLoadingContext.get().registerConfig(
+                ModConfig.Type.COMMON,
+                CalibrationConfig.COMMON_SPEC,
+                MOD_ID + "/calibration_server.toml"
+        );
         FMLJavaModLoadingContext.get().getModEventBus().addListener(DoorInteractionController::onConfigLoadOrReload);
+        FMLJavaModLoadingContext.get().getModEventBus().addListener(CalibrationNetwork::onConfigLoadOrReload);
 
         // Forge validates safeRunWhenOn method references even on a dev server. Check the
         // physical side first so verification never resolves KteoClientInit's Screen types.
@@ -67,7 +75,9 @@ public final class KaturiaTaczOptMod {
         PeekNetworking.register();
         DoorInteractionNetwork.register();
         RunBrakeNetwork.register();
+        CalibrationNetwork.register();
         DoorInteractionController.registerCommonEvents();
+        CalibrationNetwork.registerCommonEvents();
         LOGGER.info("Katuria's TacZ Experience Optimization initialized (modid={})", MOD_ID);
     }
 

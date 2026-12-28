@@ -4,10 +4,13 @@ import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import com.tacz.guns.api.DefaultAssets;
 import com.tacz.guns.api.TimelessAPI;
+import com.tacz.guns.api.client.gameplay.IClientPlayerGunOperator;
 import com.tacz.guns.api.item.IAttachment;
 import com.tacz.guns.api.item.IGun;
 import com.tacz.guns.api.item.attachment.AttachmentType;
+import com.tacz.guns.api.item.nbt.AttachmentItemDataAccessor;
 import com.tacz.guns.client.animation.screen.RefitTransform;
 import com.tacz.guns.client.model.BedrockAttachmentModel;
 import com.tacz.guns.client.model.BedrockGunModel;
@@ -26,11 +29,13 @@ import com.tacz.guns.compat.oculus.OculusCompat;
 import com.tacz.guns.util.RenderHelper;
 import com.tacz.guns.util.SlotAdapterHelper;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderStateShard;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.item.ItemDisplayContext;
@@ -208,6 +213,9 @@ public final class MuzzleGlowRenderer {
 
             LivingEntity holder = resolveHolder(displayContext);
             if (holder == null) {
+                return;
+            }
+            if (displayContext.firstPerson() && isViewingThroughMagnifiedScope(holder, gunItem)) {
                 return;
             }
             MuzzleHeatModel.GlowColor glow = MuzzleHeatRuntime.queryGlow(holder, gunItem);
@@ -675,6 +683,59 @@ public final class MuzzleGlowRenderer {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Suppresses first-person muzzle glow while looking through a magnified optical scope (where
+     * TaCZ stencil-clips the barrel out of the scope lens before {@code BedrockGunModel.render}
+     * returns and clears the stencil buffer). Pure 1x sights/iron sights and LPVO 1x backup views
+     * remain visible as expected.
+     */
+    private static boolean isViewingThroughMagnifiedScope(LivingEntity holder, ItemStack gunItem) {
+        if (!(holder instanceof LocalPlayer player) || gunItem == null || gunItem.isEmpty()) {
+            return false;
+        }
+        float aimProgress = IClientPlayerGunOperator.fromLocalPlayer(player)
+                .getClientAimingProgress(Minecraft.getInstance().getFrameTime());
+        if (aimProgress < 0.72F) {
+            return false;
+        }
+        IGun iGun = IGun.getIGunOrNull(gunItem);
+        if (iGun == null) {
+            return false;
+        }
+        ResourceLocation scopeId = iGun.getAttachmentId(gunItem, AttachmentType.SCOPE);
+        if (DefaultAssets.isEmptyAttachmentId(scopeId)) {
+            scopeId = iGun.getBuiltInAttachmentId(gunItem, AttachmentType.SCOPE);
+        }
+        if (scopeId == null || DefaultAssets.isEmptyAttachmentId(scopeId)) {
+            return false;
+        }
+        ItemStack scopeStack = iGun.getAttachment(gunItem, AttachmentType.SCOPE);
+        ClientAttachmentVariantIndex variant =
+                TimelessAPI.getClientAttachmentVariantIndex(scopeStack).orElse(null);
+        ClientAttachmentIndex index = TimelessAPI.getClientAttachmentIndex(scopeId).orElse(null);
+        boolean isScope = variant != null ? variant.isScope() : (index != null && index.isScope());
+        float[] zooms = variant != null ? variant.getZoom() : (index != null ? index.getZoom() : null);
+        CompoundTag scopeTag = iGun.getAttachmentTag(gunItem, AttachmentType.SCOPE);
+        int zoomNumber = AttachmentItemDataAccessor.getZoomNumberFromTag(scopeTag);
+        return shouldHideInMagnifiedScope(aimProgress, isScope, zooms, zoomNumber);
+    }
+
+    public static boolean shouldHideInMagnifiedScope(
+            float aimProgress,
+            boolean isScope,
+            float[] zooms,
+            int zoomNumber
+    ) {
+        if (!isScope || !Float.isFinite(aimProgress) || aimProgress < 0.72F) {
+            return false;
+        }
+        if (zooms == null || zooms.length == 0) {
+            return true;
+        }
+        float activeZoom = zooms[Math.floorMod(zoomNumber, zooms.length)];
+        return !Float.isFinite(activeZoom) || activeZoom > 1.35F;
     }
 
     private static LivingEntity resolveHolder(ItemDisplayContext ctx) {

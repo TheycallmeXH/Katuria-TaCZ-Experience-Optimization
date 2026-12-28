@@ -13,6 +13,9 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
  */
 public final class KteoCompatMixinPlugin implements IMixinConfigPlugin {
     private static final String FTT_PREFIX = "com.katuria.taczopt.mixin.compat.ftt.";
+    private static final String FTT_GUN_TUCK_MIXIN = "com.katuria.taczopt.mixin.compat.ftt.FttGunTuckCompatMixin";
+    private static final String HANDYCAM_PREFIX = "com.katuria.taczopt.mixin.compat.handycam.";
+    private static final String PARCOOL_PREFIX = "com.katuria.taczopt.mixin.compat.parcool.";
 
     @Override
     public void onLoad(String mixinPackage) {
@@ -25,8 +28,17 @@ public final class KteoCompatMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (FTT_GUN_TUCK_MIXIN.equals(mixinClassName)) {
+            return isModLoaded("tacz_first_to_third") && isModLoaded("taczadditions");
+        }
         if (mixinClassName.startsWith(FTT_PREFIX)) {
             return isModLoaded("tacz_first_to_third");
+        }
+        if (mixinClassName.startsWith(HANDYCAM_PREFIX)) {
+            return isModLoaded("handycam");
+        }
+        if (mixinClassName.startsWith(PARCOOL_PREFIX)) {
+            return isModLoaded("parcool");
         }
         return true;
     }

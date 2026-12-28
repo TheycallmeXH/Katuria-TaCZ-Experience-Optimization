@@ -2,6 +2,31 @@
 
 All notable changes to **Katuria's TacZ Experience Optimization (KTEO)** are documented in this file.
 
+## [1.0.15] - 2026-12-29
+
+### New Features
+- **[Experimental] Attachment Rail & AR Buffer-Tube Calibration (`com.katuria.taczopt.calibration.*`, `kteo-calibration.mixins.json`)**:
+  - Automatic 3D Bedrock model geometry analyzer (`RailGeometryAnalyzer`) supporting top Picatinny/dovetail rails (`SCOPE`), bottom handguard rails (`GRIP`, respecting front sight posts, barrel step-downs, and magwell obstructions), and bidirectional AR buffer-tube telescopic stocks (`STOCK`, both forward collapse to castle nut/receiver endplate and rearward extension on native AR tubes and `ar_stock_adapter` rifles).
+  - Pure mesh-only sliding via `AttachmentRenderCalibrationMixin` (never alters scope camera/eye perspective), clean VBO fallback (`ExternalGunVboCalibrationMixin`), and gun-axis-aligned first-person left-hand foregrip follow with wrist-pivoted forearm reach compensation (`BedrockGunModelCalibrationMixin`, `GripLeftHandCalibrationMixin`).
+  - COD / Delta Force style zero-sum stat tuning (`CalibrationStatModel` + `AttachmentCachePropertyMixin`) scaling ADS time, pitch/yaw recoil, aim/hipfire inaccuracy, aim/base move speed, hold-breath duration, and arm fatigue proportionally to usable rail travel (strict identity at `0` and server-configurable `calibrationStatScale`).
+  - Embedded military-style `[Experimental]` slider panel inside Z-Tweaks refit drawer (`CalibrationSliderPanel`) with live 3D preview, live callout guide-line tracking (`AttachmentAnchors`), live Tarkov red/green stat comparison bars, Shift notch/6-stop snapping, and full backward-compatible `PresetStore` JSON & share-code sync.
+  - Isolated storage under custom gun NBT tag `"KteoCalibration"` (auto-invalidating on attachment swap) and optional-safe channel (`katuria_tacz_opt:calibration`, `acceptMissingOr`) so disabling the feature or uninstalling KTEO safely falls back to stock TaCZ.
+- **Tactical FPS Hold Breath System (`com.katuria.taczopt.breath.*`, `HandyCamShakeCompatMixin`)**:
+  - Default key **`Left Alt`** (`key.katuria_tacz_opt.hold_breath`), configurable between **Hold** and **Toggle** modes.
+  - Smoothly suppresses and re-centers **HandyCam** camera sway (pitch/yaw/roll/breathing Y & mouse-lead crosshair sway) and KTEO's sustained-ADS `ArmFatigue` sway via a C1-smooth steadiness envelope at full monitor refresh rate.
+  - Dynamically scales maximum hold duration by **equipped firearm + attachment weight** (`GunWeight.equipped`), **player posture** (`Standing` / `Crouching` / `Prone`), and stock/scope calibration.
+  - Enforces configurable **rest cooldown** and lung recovery, auto-interrupts on un-ADS, sprinting, reloading, airborne/ParCool actions, or damage, and displays an auto-fading minimal HUD breath gauge (`RenderGuiEvent.Post`, defaulting to vertical right-screen edge with configurable anchors & X/Y offsets).
+- **`TaCZ Additions` Gun Tuck ↔ `tacz_first_to_third` 3rd-Person Compatibility (`com.katuria.taczopt.compat.tuck.*`, `FttGunTuckCompatMixin`)**:
+  - Dual-gated soft-compat mixin (`tacz_first_to_third` + `taczadditions`) injecting wall-proximity gun tuck directly into `GunReplay.solve` so both the 3rd-person firearm and both IK arms tuck cleanly near walls, with optional remote player estimation.
+
+### Bug Fixes & Polish
+- **Pistol ADS Hitmarker Stability (`AdsSightTracker`)**:
+  - Strips reciprocating `slide`/`bolt`/`charging` blowback offsets & rotations when tracking ADS sights (fixing Glock 17, P320, CZ75, and custom slide-optic pistols), softly compresses extreme short-frame pistol muzzle-flip angles, tightens NDC clamping, and adds a responsive anti-spike temporal damper.
+- **Magnified Scope Muzzle Glow Masking (`MuzzleGlowRenderer`)**:
+  - Suppresses first-person muzzle heat glow while fully ADS through magnified optical scopes (`isScope && activeZoom > 1.35 && aimProgress >= 0.72`) where TaCZ's stencil pass clips the barrel out of the scope lens; 1x red-dot/holo sights, LPVO 1x views, iron sights, and 3rd-person views remain glowing normally.
+- **Smooth Sprint & ParCool `FastRun` Body/Head Alignment (`SprintBodyTurnController`, `FttBodyTurnCompatMixin`, `FttGunReplayCompatMixin`, `ParCoolFastRunLeanCompatMixin`, `LegMovementController`)**:
+  - Smoothly blends `tacz_first_to_third`'s `BodyTurn` and `GunReplay.toHead` during BOTH normal sprinting and ParCool `FastRun`/`SuperSprint` (eliminating 1-frame snaps and stiff forward-locked torsos), corrects ParCool 3.x's inverted diagonal bank roll direction (`W+D` / `W+A`), and gently softens sideways neck twist so head, torso, and rifle stay naturally aligned.
+
 ## [1.0.14] - 2026-12-28
 
 - Consume confirmed TaCZ shots for ADS fatigue and muzzle glow. Preserve burst rounds delivered in a single frame and allow fatigue recovery at zero crouch effort.

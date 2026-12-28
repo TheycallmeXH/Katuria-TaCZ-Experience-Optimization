@@ -1,5 +1,10 @@
 package com.ztweaks.client;
 
+import com.katuria.taczopt.calibration.AttachmentCalibrationData;
+import com.katuria.taczopt.calibration.CalibrationConfig;
+import com.katuria.taczopt.calibration.CalibrationNetwork;
+import com.katuria.taczopt.calibration.CalibrationSlot;
+import com.katuria.taczopt.calibration.client.CalibrationSliderPanel;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.tacz.guns.api.TimelessAPI;
 import com.tacz.guns.api.client.gameplay.IClientPlayerGunOperator;
@@ -225,6 +230,7 @@ public class ZtRefitScreen extends GunRefitScreen {
     private Tacz120Compat.AdapterOption hoveredAdapter = null;
     @Nullable
     private Tacz120Compat.VariantOption hoveredVariant = null;
+    private final CalibrationSliderPanel calibrationPanel = new CalibrationSliderPanel();
     private int subPanelHeight = 0;
 
     // ---- 浮动塔科夫槽位卡片几何（每帧随 3D 骨骼平滑动态排版，绘制与命中共用）
@@ -265,6 +271,7 @@ public class ZtRefitScreen extends GunRefitScreen {
     private CompoundTag deltaGunTag = null;
     @Nullable
     private ResourceLocation deltaItemId = null;
+    private int deltaCalPreviewKey = 0;
     private boolean previewingCandidate = false;
 
     // ---- 悬停配件小卡折行缓存
@@ -390,6 +397,7 @@ public class ZtRefitScreen extends GunRefitScreen {
         drawerRenderSlot = activeSlot;
         OrbitCamera.setDrawerShiftX(0f);
         VirtualAssembly.clear();
+        calibrationPanel.cancelDrag();
         refreshSlotSubOptions();
         addLaserSliders();
         addSearchBox();
@@ -577,33 +585,35 @@ public class ZtRefitScreen extends GunRefitScreen {
         return SLOT_TYPES;
     }
 
-    /** 刷新当前槽位的 TACZ 1.2.0 增高架（Slot Adapters）与变体（Variants）列表。 */
+    /** 刷新当前槽位的 TACZ 1.2.0 增高架（Slot Adapters）、变体（Variants）以及实验性导轨/托芯精校滑块。 */
     private void refreshSlotSubOptions() {
         AttachmentType type = activeSlot;
         ItemStack gun = gunStack();
         IGun iGun = IGun.getIGunOrNull(gun);
-        if (type == AttachmentType.NONE || iGun == null || !Tacz120Compat.isAvailable()) {
+        if (type == AttachmentType.NONE || iGun == null) {
             adapterOptions = List.of();
             variantOptions = List.of();
             adapterHits.clear();
             variantHits.clear();
+            calibrationPanel.refresh(ItemStack.EMPTY, AttachmentType.NONE, 0, 0, 0);
             subPanelHeight = 0;
             return;
         }
-        adapterOptions = Tacz120Compat.listSlotAdapters(gun, type);
-        ItemStack installed = iGun.getAttachment(gun, type);
-        variantOptions = installed.isEmpty() ? List.of() : Tacz120Compat.listVariants(installed);
+        if (Tacz120Compat.isAvailable()) {
+            adapterOptions = Tacz120Compat.listSlotAdapters(gun, type);
+            ItemStack installed = iGun.getAttachment(gun, type);
+            variantOptions = installed.isEmpty() ? List.of() : Tacz120Compat.listVariants(installed);
+        } else {
+            adapterOptions = List.of();
+            variantOptions = List.of();
+        }
         layoutSubOptions();
     }
 
-    /** 计算增高架与变体胶囊在抽屉内的换行矩形，与绘制/命中共用。 */
+    /** 计算增高架、变体胶囊与实验性导轨精校滑块在抽屉内的布局矩形，与绘制/命中共用。 */
     private void layoutSubOptions() {
         adapterHits.clear();
         variantHits.clear();
-        if (adapterOptions.isEmpty() && variantOptions.isEmpty()) {
-            subPanelHeight = 0;
-            return;
-        }
         Rect list = listRect();
         int left = list.x() + 5;
         int right = list.x() + list.w() - 5;
@@ -642,7 +652,13 @@ public class ZtRefitScreen extends GunRefitScreen {
             }
             y += 13;
         }
-        subPanelHeight = (y - startY) + 3;
+
+        calibrationPanel.refresh(gunStack(), activeSlot, left, right - left, y);
+        if (calibrationPanel.isVisible()) {
+            y += calibrationPanel.height();
+        }
+
+        subPanelHeight = y > startY ? (y - startY) + 3 : 0;
     }
 
     private void rebuildCandidates() {
@@ -1044,18 +1060,21 @@ public class ZtRefitScreen extends GunRefitScreen {
     private void refreshPreview() {
         ItemStack gun = gunStack();
         IGun iGun = IGun.getIGunOrNull(gun);
-        Candidate preview = previewCandidate();
-        boolean validPreview = preview != null && preview.allow() == AllowState.OK;
+        boolean calDragging = calibrationPanel.isDragging();
+        Candidate preview = calDragging ? null : previewCandidate();
+        boolean validPreview = calDragging || (preview != null && preview.allow() == AllowState.OK);
         ResourceLocation gunId = gunInfoId;
         CompoundTag tag = gun.getTag();
-        ResourceLocation itemId = validPreview ? preview.id() : null;
+        ResourceLocation itemId = (!calDragging && validPreview) ? preview.id() : null;
+        int calKey = calDragging ? (0x5A000000 ^ Float.floatToIntBits(calibrationPanel.currentOffsetPx())) : 0;
         if (Objects.equals(gunId, deltaGunId) && Objects.equals(deltaGunTag, tag)
-                && Objects.equals(deltaItemId, itemId)) {
+                && Objects.equals(deltaItemId, itemId) && calKey == deltaCalPreviewKey) {
             return;
         }
         deltaGunId = gunId;
         deltaGunTag = tag == null ? null : tag.copy();
         deltaItemId = itemId;
+        deltaCalPreviewKey = calKey;
         previewingCandidate = validPreview;
         statScroll = 0;
         statBars.clear();
@@ -1074,7 +1093,16 @@ public class ZtRefitScreen extends GunRefitScreen {
 
         ItemStack withCandidate = null;
         AttachmentCacheProperty modifiedCache = null;
-        if (validPreview) {
+        if (calDragging) {
+            try {
+                calibrationPanel.pushLivePreview();
+                withCandidate = VirtualAssembly.previewStack(gun);
+                modifiedCache = baseCache(withCandidate, gunData);
+            } catch (RuntimeException ignored) {
+                withCandidate = null;
+                modifiedCache = null;
+            }
+        } else if (validPreview) {
             try {
                 withCandidate = gun.copy();
                 iGun.installAttachment(withCandidate, preview.stack());
@@ -2791,6 +2819,10 @@ public class ZtRefitScreen extends GunRefitScreen {
                 graphics.drawCenteredString(this.font, hit.label(), r.x() + r.w() / 2, r.y() + 1, fg);
             }
         }
+
+        if (calibrationPanel.isVisible()) {
+            calibrationPanel.render(graphics, this.font, list.x(), list.w(), dx, mouseX, mouseY);
+        }
     }
 
     /** 抽屉底部精致悬停配件信息卡：18×18 图标格 + 0.76x 名称 + 0.66x 精简 Pros/Cons。 */
@@ -2877,15 +2909,19 @@ public class ZtRefitScreen extends GunRefitScreen {
         }
     }
 
-    /** 同步 3D 虚拟装配预览：优先预设管理器悬停整套预览，其次增高架 / 变体，最后候选配件。 */
+    /** 同步 3D 虚拟装配预览：优先精校拖拽实时预览、预设管理器悬停整套预览，其次增高架 / 变体，最后候选配件。 */
     private void syncPreview() {
+        if (calibrationPanel.isDragging()) {
+            calibrationPanel.pushLivePreview();
+            return;
+        }
         if (presetMenuOpen && hoveredPresetIndex >= 0 && hoveredPresetIndex < presetViews.size()) {
             PresetStore.Preset hovered = presetViews.get(hoveredPresetIndex).preset();
-            VirtualAssembly.setPresetPreview(hovered.name, hovered.attachments);
+            VirtualAssembly.setPresetPreview(hovered.name, hovered.attachments, hovered.calibration);
             return;
         }
         if (pendingImport != null) {
-            VirtualAssembly.setPresetPreview(pendingImport.name, pendingImport.attachments);
+            VirtualAssembly.setPresetPreview(pendingImport.name, pendingImport.attachments, pendingImport.calibration);
             return;
         }
         AttachmentType type = activeSlot;
@@ -3965,6 +4001,11 @@ public class ZtRefitScreen extends GunRefitScreen {
                         return true;
                     }
                 }
+                if (calibrationPanel.mouseClicked(mouseX, mouseY, button, dx, player)) {
+                    this.deltaGunId = null;
+                    this.gunInfoId = null;
+                    return true;
+                }
             }
             Rect list = animatedListRect();
             int rows = visibleRows();
@@ -4051,6 +4092,10 @@ public class ZtRefitScreen extends GunRefitScreen {
 
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        if (calibrationPanel.isDragging() && calibrationPanel.mouseDragged(mouseX, drawerOffsetX())) {
+            this.deltaGunId = null;
+            return true;
+        }
         if (super.mouseDragged(mouseX, mouseY, button, dragX, dragY)) {
             return true;
         }
@@ -4071,6 +4116,10 @@ public class ZtRefitScreen extends GunRefitScreen {
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (calibrationPanel.mouseReleased(getMinecraft().player)) {
+            this.deltaGunId = null;
+            this.gunInfoId = null;
+        }
         dragging = false;
         dragButton = -1;
         return super.mouseReleased(mouseX, mouseY, button);
@@ -4706,6 +4755,19 @@ public class ZtRefitScreen extends GunRefitScreen {
                         iGun.installAttachment(gunCopy, AttachmentItemBuilder.create().setId(id).build());
                     }
                 }
+                AttachmentCalibrationData.clearAll(gunCopy);
+                if (plan.preset().calibration != null && CalibrationConfig.isClientFeatureActive()) {
+                    for (CalibrationSlot cSlot : CalibrationSlot.values()) {
+                        PresetStore.PresetCalibration pc = plan.preset().calibration.get(cSlot.nbtKey());
+                        if (pc != null && (Math.abs(pc.px) > 1.0E-4F || Math.abs(pc.norm) > 1.0E-4F)) {
+                            ResourceLocation instId = iGun.getAttachmentId(gunCopy, cSlot.attachmentType());
+                            if (instId != null) {
+                                AttachmentCalibrationData.write(
+                                        gunCopy, cSlot, pc.px, pc.norm, pc.travel, instId);
+                            }
+                        }
+                    }
+                }
                 syncCreativeGun(player, gunSlot, gunCopy);
             }
         } else {
@@ -4722,6 +4784,17 @@ public class ZtRefitScreen extends GunRefitScreen {
                 } else if (entry.invSlot() >= 0) {
                     NetworkHandler.CHANNEL.sendToServer(
                             new ClientMessageRefitGun(entry.invSlot(), gunSlot, entry.type()));
+                }
+            }
+            if (CalibrationConfig.isClientFeatureActive()) {
+                Map<String, PresetStore.PresetCalibration> presetCal = plan.preset().calibration;
+                for (CalibrationSlot cSlot : CalibrationSlot.values()) {
+                    PresetStore.PresetCalibration pc = presetCal == null ? null : presetCal.get(cSlot.nbtKey());
+                    if (pc != null && (Math.abs(pc.px) > 1.0E-4F || Math.abs(pc.norm) > 1.0E-4F)) {
+                        CalibrationNetwork.sendSetCalibration(gunSlot, cSlot, pc.px, pc.norm, pc.travel);
+                    } else {
+                        CalibrationNetwork.sendSetCalibration(gunSlot, cSlot, 0.0F, 0.0F, 0.0F);
+                    }
                 }
             }
         }
@@ -4756,6 +4829,17 @@ public class ZtRefitScreen extends GunRefitScreen {
         if (preset.attachments.isEmpty()) {
             notify(I18n.get("gui.z_tweaks.refit.msg.preset_empty"));
             return;
+        }
+        Map<CalibrationSlot, AttachmentCalibrationData.SlotCalibration> calibrated =
+                AttachmentCalibrationData.readAllValidated(gun);
+        if (!calibrated.isEmpty()) {
+            Map<String, PresetStore.PresetCalibration> calMap = new java.util.LinkedHashMap<>();
+            for (Map.Entry<CalibrationSlot, AttachmentCalibrationData.SlotCalibration> entry : calibrated.entrySet()) {
+                AttachmentCalibrationData.SlotCalibration c = entry.getValue();
+                calMap.put(entry.getKey().nbtKey(), new PresetStore.PresetCalibration(
+                        c.offsetPx(), c.normalized(), c.travelScale(), c.attachmentId()));
+            }
+            preset.calibration = calMap;
         }
         if (!PresetStore.save(preset)) {
             notify(I18n.get("gui.z_tweaks.refit.msg.preset_write_failed"));

@@ -1,5 +1,6 @@
 package com.ztweaks.client;
 
+import com.katuria.taczopt.calibration.client.AttachmentCalibrationClient;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.tacz.guns.api.DefaultAssets;
@@ -120,6 +121,8 @@ public final class AttachmentAnchors {
         }
 
         int activeMagLevel = resolveCurrentMagLevel();
+        LocalPlayer localPlayer = Minecraft.getInstance().player;
+        ItemStack activeGun = localPlayer != null ? VirtualAssembly.previewStack(localPlayer.getMainHandItem()) : ItemStack.EMPTY;
 
         for (AttachmentType type : AttachmentType.values()) {
             if (type == AttachmentType.NONE) {
@@ -133,7 +136,11 @@ public final class AttachmentAnchors {
                 VALID[idx] = false;
                 continue;
             }
-            if (projectTarget(poseStack, target)) {
+            float calZBlocks = AttachmentCalibrationClient.getEffectiveOffsetPx(activeGun, type) / 16.0F;
+            AnchorTarget projectedTarget = Math.abs(calZBlocks) > 1.0E-5F
+                    ? new AnchorTarget(target.path(), target.localX(), target.localY(), target.localZ() + calZBlocks)
+                    : target;
+            if (projectTarget(poseStack, projectedTarget)) {
                 NORM_U[idx] = SCRATCH_VEC.x;
                 NORM_V[idx] = SCRATCH_VEC.y;
                 VALID[idx] = true;

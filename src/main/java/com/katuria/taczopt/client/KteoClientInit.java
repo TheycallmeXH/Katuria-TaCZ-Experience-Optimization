@@ -6,6 +6,12 @@ import com.katuria.taczopt.animation.door.DoorAnimationConfig;
 import com.katuria.taczopt.animation.door.DoorInteractionClientRuntime;
 import com.katuria.taczopt.animation.legs.LegMovementConfig;
 import com.katuria.taczopt.animation.legs.LegMovementCompat;
+import com.katuria.taczopt.breath.HoldBreathConfig;
+import com.katuria.taczopt.breath.HoldBreathRuntime;
+import com.katuria.taczopt.calibration.CalibrationConfig;
+import com.katuria.taczopt.calibration.client.AttachmentCalibrationClient;
+import com.katuria.taczopt.compat.tuck.ThirdPersonGunTuckConfig;
+import com.katuria.taczopt.compat.tuck.ThirdPersonGunTuckRuntime;
 import com.katuria.taczopt.muzzle.MuzzleHeatConfig;
 import com.katuria.taczopt.muzzle.MuzzleHeatRuntime;
 import com.katuria.taczopt.recoil.RecoilCurveConfig;
@@ -75,9 +81,27 @@ public final class KteoClientInit {
                 MuzzleHeatConfig.SPEC,
                 KaturiaTaczOptMod.MOD_ID + "/muzzle_heat.toml"
         );
+        ModLoadingContext.get().registerConfig(
+                ModConfig.Type.CLIENT,
+                HoldBreathConfig.SPEC,
+                KaturiaTaczOptMod.MOD_ID + "/hold_breath.toml"
+        );
+        ModLoadingContext.get().registerConfig(
+                ModConfig.Type.CLIENT,
+                ThirdPersonGunTuckConfig.SPEC,
+                KaturiaTaczOptMod.MOD_ID + "/third_person_tuck.toml"
+        );
+        ModLoadingContext.get().registerConfig(
+                ModConfig.Type.CLIENT,
+                CalibrationConfig.CLIENT_SPEC,
+                KaturiaTaczOptMod.MOD_ID + "/calibration_client.toml"
+        );
         DoorInteractionClientRuntime.registerClientEvents();
         RecoilCurveRuntime.registerClientEvents();
         MuzzleHeatRuntime.registerClientEvents();
+        HoldBreathRuntime.registerClientEvents();
+        ThirdPersonGunTuckRuntime.registerClientEvents();
+        AttachmentCalibrationClient.registerClientEvents();
         ClientShotEvents.register();
         ModLoadingContext.get().registerExtensionPoint(
                 ConfigScreenHandler.ConfigScreenFactory.class,
@@ -104,6 +128,7 @@ public final class KteoClientInit {
         @SubscribeEvent
         static void onRegisterClientReloadListeners(RegisterClientReloadListenersEvent event) {
             MuzzleHeatRuntime.onRegisterReloadListeners(event);
+            AttachmentCalibrationClient.onRegisterReloadListeners(event);
         }
     }
 }

@@ -23,11 +23,15 @@ public class KeyBindings {
     public static final KeyMapping OPEN_CONFIG = new KeyMapping(
         "key.katuria_tacz_opt.open_config", InputConstants.UNKNOWN.getValue(), "category.katuria_tacz_opt.main"
     );
+    public static final KeyMapping HOLD_BREATH = new KeyMapping(
+        "key.katuria_tacz_opt.hold_breath", InputConstants.KEY_LALT, "category.katuria_tacz_opt.main"
+    );
 
     @SubscribeEvent
     public static void registerKeyMappings(RegisterKeyMappingsEvent event) {
         event.register(PEEK_LEFT);
         event.register(PEEK_RIGHT);
         event.register(OPEN_CONFIG);
+        event.register(HOLD_BREATH);
     }
 }

@@ -3,6 +3,7 @@ package com.katuria.taczopt.animation.legs;
 import com.katuria.taczopt.KaturiaTaczOptMod;
 import com.katuria.taczopt.animation.brake.RunBrakeController;
 import com.katuria.taczopt.animation.brake.RunBrakeConfig;
+import com.katuria.taczopt.compat.sprint.SprintBodyTurnController;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
@@ -117,6 +118,7 @@ public final class LegMovementController {
 
     public static void clear() {
         STATES.clear();
+        SprintBodyTurnController.clear();
     }
 
     /**
@@ -145,10 +147,7 @@ public final class LegMovementController {
      * Called from {@code LegMovementPlayerModelMixin} at {@code PlayerModel.setupAnim} TAIL (priority 2100).
      */
     public static void applyAfterSetupAnim(AbstractClientPlayer player, PlayerModel<?> model) {
-        if (player == null || model == null || LegMovementCompat.isLegacyTaaLoaded()) {
-            return;
-        }
-        if (!LegMovementConfig.enabled && !RunBrakeConfig.enabled) {
+        if (player == null || model == null) {
             return;
         }
         if (player.isSpectator() || !player.isAlive()) {
@@ -162,6 +161,23 @@ public final class LegMovementController {
         boolean isFirstPersonBodyPass = player == mc.player
                 && mc.options.getCameraType().isFirstPerson()
                 && mc.screen == null;
+
+        // Smoothly soften excessive sideways neck twist during diagonal gun sprinting / ParCool FastRun
+        if (!isFirstPersonBodyPass) {
+            float sprintBodyBlend = SprintBodyTurnController.getCachedBlend(player);
+            if (sprintBodyBlend > 1.0E-4F) {
+                float headScale = SprintBodyTurnController.computeHeadYawScale(sprintBodyBlend);
+                model.head.yRot *= headScale;
+                model.hat.copyFrom(model.head);
+            }
+        }
+
+        if (LegMovementCompat.isLegacyTaaLoaded()) {
+            return;
+        }
+        if (!LegMovementConfig.enabled && !RunBrakeConfig.enabled) {
+            return;
+        }
 
         LegMovementKinematics.PlayerLegState state = null;
         float legWeight = 0.0F;
