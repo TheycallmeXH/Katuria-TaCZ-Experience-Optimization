@@ -1,5 +1,6 @@
 package com.katuria.taczopt.muzzle;
 
+import java.lang.ref.WeakReference;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -51,11 +52,19 @@ public final class MuzzleHeatTracker {
             double nowSec,
             long nowNanos
     ) {
+        return recordShot(key, profile, effectiveGraceSec, nowSec, nowNanos, null);
+    }
+
+    /** A confirmed post event identifies a round even when multiple shots run in one frame. */
+    boolean recordShot(MuzzleHeatKey key, MuzzleHeatProfile profile, double effectiveGraceSec,
+                       double nowSec, long nowNanos, Object confirmation) {
         if (key == null || profile == null || !Double.isFinite(nowSec)) {
             return false;
         }
         HeatEntry existing = entries.get(key);
-        if (existing != null && dedupWindowNanos > 0L) {
+        if (existing != null && confirmation != null) {
+            if (existing.lastEvent != null && existing.lastEvent.get() == confirmation) return false;
+        } else if (existing != null && dedupWindowNanos > 0L) {
             long elapsedNanos = nowNanos - existing.lastShotNanos;
             if (elapsedNanos >= 0L && elapsedNanos < dedupWindowNanos) {
                 return false;
@@ -78,7 +87,8 @@ public final class MuzzleHeatTracker {
                 : 0.0;
 
         if (existing == null) {
-            entries.put(key, new HeatEntry(updatedHeat, nowSec, nowNanos, profile, safeGrace));
+            existing = new HeatEntry(updatedHeat, nowSec, nowNanos, profile, safeGrace);
+            entries.put(key, existing);
         } else {
             existing.heat = updatedHeat;
             existing.lastShotTimeSec = nowSec;
@@ -86,6 +96,8 @@ public final class MuzzleHeatTracker {
             existing.profile = profile;
             existing.effectiveGraceSec = safeGrace;
         }
+        // A Forge event can reference an entire world. Do not retain it after dispatch.
+        existing.lastEvent = confirmation == null ? null : new WeakReference<>(confirmation);
         return true;
     }
 
@@ -161,6 +173,14 @@ public final class MuzzleHeatTracker {
         entries.clear();
     }
 
+    boolean contains(MuzzleHeatKey key) {
+        return entries.containsKey(key);
+    }
+
+    void remove(MuzzleHeatKey key) {
+        entries.remove(key);
+    }
+
     public int size() {
         return entries.size();
     }
@@ -170,6 +190,7 @@ public final class MuzzleHeatTracker {
     }
 
     private static final class HeatEntry {
+        WeakReference<Object> lastEvent;
         double heat;
         double lastShotTimeSec;
         long lastShotNanos;

@@ -13,6 +13,101 @@ class InPlaceTurnStepTest {
 
     private static final double DT_60 = 1.0 / 60.0;
 
+    @Test
+    void sustainedSpinCarriesSubframeTimeAcrossFootfalls() {
+        var tuning = LegMovementKinematics.Tuning.defaults();
+        var ctx = new LegMovementKinematics.ContextFlags();
+        for (int fps : new int[]{30, 60, 144, 240}) {
+            var state = settledStationaryState(ctx, tuning, 0.0);
+            for (int frame = 1; frame <= fps * 10; frame++) {
+                double yaw = LegMotion.wrapDegrees(frame * 360.0 / fps);
+                LegMovementKinematics.updateRenderFrame(state, ctx, tuning, yaw, 1.0 / fps);
+            }
+            double steps = state.turnStepCount() - 1 + state.turnStepProgress();
+            assertEquals(58.25, steps, 0.15, "Ten seconds at 360°/s, " + fps + " FPS");
+        }
+    }
+
+    @Test
+    void tickHeadingIgnoresTemporaryModelYawAndInterpolatesAcrossWrap() {
+        var tuning = LegMovementKinematics.Tuning.defaults();
+        var ctx = new LegMovementKinematics.ContextFlags();
+        var state = settledStationaryState(ctx, tuning, 175.0);
+        state.recordTickBodyYaw(175.0);
+        for (int i = 0; i < 20; i++) {
+            double yaw = state.turnBodyYaw(i / 20.0);
+            LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 90.0, yaw, DT_60);
+            LegMovementKinematics.updateRenderFrame(state, ctx, tuning, -90.0, yaw, 0.0001);
+        }
+        assertEquals(0, state.turnStepCount());
+        assertEquals(0.0, state.turnYawAccumulatorDeg());
+
+        state.recordTickBodyYaw(-155.0);
+        for (int i = 1; i <= 3; i++) {
+            LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 90.0, state.turnBodyYaw(i / 3.0), DT_60);
+        }
+        assertEquals(1, state.turnStepCount());
+        assertEquals(1, state.turnStepDirection());
+        // Walking still tracks the rendered model's torso, not the turn-only tick heading.
+        state.recordTickPosition(0.0, 0.12);
+        LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 0.0, state.turnBodyYaw(1.0), DT_60);
+        assertEquals(LegMotion.WALK_FORWARD, state.dominantMotion());
+    }
+
+    @Test
+    void invalidYawTeleportAndRenderGapRebaseWithoutPhantomStep() {
+        var tuning = LegMovementKinematics.Tuning.defaults();
+        var ctx = new LegMovementKinematics.ContextFlags();
+        for (int mode = 0; mode < 3; mode++) {
+            var state = settledStationaryState(ctx, tuning, 0.0);
+            LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 40.0, DT_60);
+            assertTrue(state.isTurnStepActive());
+            switch (mode) {
+                case 0 -> LegMovementKinematics.updateRenderFrame(state, ctx, tuning, Double.NaN, DT_60);
+                case 1 -> {
+                    state.recordTickBodyYaw(40.0);
+                    state.recordTickPosition(50, 50);
+                    state.recordTickBodyYaw(-95.0);
+                    assertEquals(-95.0, state.turnBodyYaw(0));
+                }
+                case 2 -> {
+                    state.computeRenderDeltaSeconds(1_000_000_000L, false);
+                    state.computeRenderDeltaSeconds(2_000_000_000L, false);
+                }
+            }
+            LegMovementKinematics.updateRenderFrame(state, ctx, tuning, -95.0, DT_60);
+            assertFalse(state.isTurnStepActive());
+            assertEquals(0, state.turnYawAccumulatorDeg());
+            assertEquals(1, state.turnStepCount());
+        }
+    }
+
+    @Test
+    void positiveAndNegativeHalfTurnsRetainTheirDirection() {
+        var tuning = LegMovementKinematics.Tuning.defaults();
+        var ctx = new LegMovementKinematics.ContextFlags();
+        for (int sign : new int[]{-1, 1}) {
+            var state = settledStationaryState(ctx, tuning, 0.0);
+            LegMovementKinematics.updateRenderFrame(state, ctx, tuning, sign * 180, DT_60);
+            assertEquals(sign, state.turnStepDirection());
+        }
+    }
+
+    @Test
+    void zeroTimePassCannotSeedTheNextStepAndDriftingIsNotStationary() {
+        var tuning = LegMovementKinematics.Tuning.defaults();
+        var ctx = new LegMovementKinematics.ContextFlags();
+        var state = settledStationaryState(ctx, tuning, 0.0);
+        LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 100, 0.0);
+        LegMovementKinematics.updateRenderFrame(state, ctx, tuning, 0, DT_60);
+        assertEquals(0, state.turnStepCount());
+        for (int tick = 1; tick <= 20; tick++) {
+            state.recordTickPosition(0, 0.0015 * tick);
+            LegMovementKinematics.updateRenderFrame(state, ctx, tuning, tick * 10, 0.05);
+        }
+        assertEquals(0, state.turnStepCount());
+    }
+
     private static LegMovementKinematics.PlayerLegState settledStationaryState(
             LegMovementKinematics.ContextFlags ctx,
             LegMovementKinematics.Tuning tuning,

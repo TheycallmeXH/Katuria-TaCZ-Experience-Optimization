@@ -2,6 +2,7 @@ package com.katuria.taczopt.muzzle;
 
 import com.katuria.taczopt.KaturiaTaczOptMod;
 import com.katuria.taczopt.recoil.RecoilWeaponKind;
+import net.minecraft.client.Minecraft;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.common.ForgeConfigSpec;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -75,7 +76,7 @@ public final class MuzzleHeatConfig {
                 );
         COOLING_GRACE_SECONDS_CONFIG = BUILDER
                 .comment("Base delay in seconds after the last shot before muzzle heat begins cooling down. "
-                        + "Slow-ROF classes (sniper/shotgun/DMR) automatically scale this grace window so realistic cadence can still reach glow.")
+                        + "Accounts for weapon class, nominal RPM, bolt time and mandatory one- or two-round reloads.")
                 .defineInRange(
                         "coolingGraceSeconds",
                         MuzzleHeatSettings.DEFAULT_COOLING_GRACE_SECONDS,
@@ -199,8 +200,8 @@ public final class MuzzleHeatConfig {
                 bakedClasses,
                 parsedOverrides
         );
-        if (!bakedEnabled) {
-            MuzzleHeatRuntime.clearHeatState();
+        if (!bakedEnabled || bakedBrightness <= 0) {
+            Minecraft.getInstance().execute(MuzzleHeatRuntime::clearHeatState);
         }
     }
 

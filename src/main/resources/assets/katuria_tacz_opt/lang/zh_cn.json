@@ -239,7 +239,7 @@
   "config.katuria_tacz_opt.muzzle.brightness": "热辉亮度倍率",
   "config.katuria_tacz_opt.muzzle.brightness.desc": "缩放枪口自发光强度（0.0 关闭，1.0 默认，最高 2.0）。",
   "config.katuria_tacz_opt.muzzle.cooling_grace": "冷却缓冲延迟 (秒)",
-  "config.katuria_tacz_opt.muzzle.cooling_grace.desc": "停止射击后开始降温前的基础等待时间（狙击枪、霰弹枪、精确射手步枪会自动按射速放大该窗口）。",
+  "config.katuria_tacz_opt.muzzle.cooling_grace.desc": "停火后的基础等待时间。慢射、拉栓和只能装一至两发的枪会根据射击或换弹间隔延长等待时间。",
   "config.katuria_tacz_opt.muzzle.gun_overrides": "单枪 ID 独立发热覆写",
   "config.katuria_tacz_opt.muzzle.gun_overrides.desc": "可选条目，格式为 \"namespace:path=起红发数,峰值发数,冷却秒数\"（例如 \"tacz:ak47=16,40,10.0\"）。",
   "config.katuria_tacz_opt.muzzle.red_start_shots": "开始发红发数",

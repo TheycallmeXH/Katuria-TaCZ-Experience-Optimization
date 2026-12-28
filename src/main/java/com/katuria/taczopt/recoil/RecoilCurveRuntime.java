@@ -80,6 +80,10 @@ public final class RecoilCurveRuntime {
         return standalonePresent;
     }
 
+    public static void onLocalShot(Minecraft mc, LocalPlayer player) {
+        ArmFatigueRuntime.onFire(mc, player);
+    }
+
     private static void onGunShoot(GunShootEvent event) {
         if (!event.getLogicalSide().isClient()) {
             return;

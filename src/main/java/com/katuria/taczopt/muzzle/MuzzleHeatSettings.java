@@ -127,6 +127,14 @@ public final class MuzzleHeatSettings {
         return coolingGraceSeconds * graceMultiplierFor(kind);
     }
 
+    /** Allow time for slow bolts and the mandatory reload of single- or double-shot weapons. */
+    static double cycleGrace(double base, int rpm, double boltSeconds, int capacity, double emptyReload) {
+        double cycle = rpm > 0 ? 60.0 / rpm : 0;
+        if (Double.isFinite(boltSeconds)) cycle = Math.max(cycle, boltSeconds);
+        if (capacity > 0 && capacity <= 2 && Double.isFinite(emptyReload)) cycle = Math.max(cycle, emptyReload);
+        return Math.max(base, Math.min(MAX_COOLING_GRACE_SECONDS, cycle * 1.25));
+    }
+
     /**
      * Resolves the active profile for a weapon: explicit per-gun-ID override takes precedence,
      * followed by weapon class profile. Returns {@code null} for RPG/unknown unless overridden.

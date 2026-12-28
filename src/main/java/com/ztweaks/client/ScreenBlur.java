@@ -14,11 +14,13 @@ import com.mojang.blaze3d.vertex.VertexSorting;
 import com.mojang.logging.LogUtils;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManager;
 import org.joml.Matrix4f;
+import org.lwjgl.opengl.EXTBlendColor;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL14;
@@ -347,7 +349,8 @@ public final class ScreenBlur {
     }
 
     public boolean isInitialized() {
-        return pingFramebuffer != -1 || pongFramebuffer != -1 || depthFramebuffer != -1 || textureWrapper != null;
+        return pingFramebuffer != -1 || pongFramebuffer != -1 || depthFramebuffer != -1
+                || pingTexture != -1 || pongTexture != -1 || depthTexture != -1 || textureWrapper != null;
     }
 
     /**
@@ -402,34 +405,7 @@ public final class ScreenBlur {
             return;
         }
 
-        GlStateSnapshot state = captureGlState();
-        while (GL11.glGetError() != GL11.GL_NO_ERROR) {
-            // drain
-        }
-
-        // 1) 主缓冲 → ping（1/4 分辨率，保持原方向不翻转）
-        blitColor(main.frameBufferId, pingFramebuffer, main.width, main.height, blurWidth, blurHeight, false);
-
-        // 2) 两轮可分离 9-tap 高斯卷积（半径随 fadeProgress 平滑缩放，无低半径着色器伪影）
-        runSeparableGaussianPass(radiusScale);
-        runSeparableGaussianPass(radiusScale * 1.65f);
-
-        // 3) 高斯模糊结果回写主缓冲：满权重时走硬件 blit，过渡期按 CONSTANT_ALPHA 仅混合 RGB 消除降采样跳变
-        if (compositeAlpha >= 0.999f) {
-            blitColor(pingFramebuffer, main.frameBufferId, blurWidth, blurHeight, main.width, main.height, false);
-        } else {
-            compositeBlurredToMain(main, compositeAlpha);
-        }
-
-        int err = GL11.glGetError();
-        restoreGlState(state);
-
-        if (err != GL11.GL_NO_ERROR) {
-            LOGGER.warn("[Z-Tweaks] World Gaussian blur failed with GL error 0x{}, disabling blur",
-                    Integer.toHexString(err));
-            disabled = true;
-            close();
-        }
+        renderBlur(main, radiusScale, compositeAlpha, BlurPass.WORLD);
     }
 
     /**
@@ -451,48 +427,40 @@ public final class ScreenBlur {
         if (mainDepthTex <= 0) {
             return;
         }
-        if (depthFramebuffer == -1
-                || main.width != depthWidth
-                || main.height != depthHeight
-                || mainDepthTex != depthSourceTexId) {
-            if (!rebuildDepthSnapshot(main, mainDepthTex)) {
-                return;
-            }
-        }
-        if (depthFramebuffer == -1) {
-            return;
-        }
-
         int prevRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
         int prevDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
         boolean scissor = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
-        if (scissor) {
-            GL11.glDisable(GL11.GL_SCISSOR_TEST);
-        }
-        while (GL11.glGetError() != GL11.GL_NO_ERROR) {
-            // drain
-        }
+        try {
+            drainErrors();
+            if (depthFramebuffer == -1 || main.width != depthWidth || main.height != depthHeight
+                    || mainDepthTex != depthSourceTexId) {
+                if (!rebuildDepthSnapshot(main, mainDepthTex)) {
+                    depthMaskUnsupported = true;
+                    return;
+                }
+            }
+            if (scissor) GL11.glDisable(GL11.GL_SCISSOR_TEST);
+            GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, main.frameBufferId);
+            GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, depthFramebuffer);
+            GlStateManager._glBlitFrameBuffer(0, 0, main.width, main.height,
+                    0, 0, depthWidth, depthHeight, GL11.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
 
-        GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, main.frameBufferId);
-        GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, depthFramebuffer);
-        GlStateManager._glBlitFrameBuffer(0, 0, main.width, main.height,
-                0, 0, depthWidth, depthHeight, GL11.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
-
-        int err = GL11.glGetError();
-        GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead);
-        GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDraw);
-        if (scissor) {
-            GL11.glEnable(GL11.GL_SCISSOR_TEST);
-        }
-
-        if (err != GL11.GL_NO_ERROR) {
-            LOGGER.warn("[Z-Tweaks] Shader depth snapshot blit failed with GL error 0x{}, falling back without shader world blur",
-                    Integer.toHexString(err));
+            int err = GL11.glGetError();
+            if (err != GL11.GL_NO_ERROR) {
+                LOGGER.warn("[Z-Tweaks] Shader depth snapshot blit failed with GL error 0x{}", Integer.toHexString(err));
+                depthMaskUnsupported = true;
+                return;
+            }
+            depthSnapshotValid = true;
+        } catch (RuntimeException | LinkageError failure) {
             depthMaskUnsupported = true;
-            releaseDepthSnapshot();
-            return;
+            LOGGER.warn("[Z-Tweaks] Disabling shader blur after depth capture failed", failure);
+        } finally {
+            GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead);
+            GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDraw);
+            if (scissor) GL11.glEnable(GL11.GL_SCISSOR_TEST);
+            if (!depthSnapshotValid) releaseDepthSnapshot();
         }
-        depthSnapshotValid = true;
     }
 
     /**
@@ -537,61 +505,31 @@ public final class ScreenBlur {
             return;
         }
 
-        GlStateSnapshot state = captureGlState();
-        while (GL11.glGetError() != GL11.GL_NO_ERROR) {
-            // drain
-        }
+        renderBlur(main, radiusScale, compositeAlpha, BlurPass.MASKED);
+    }
 
-        // 1) 主缓冲 → ping（1/4 分辨率，保持原方向不翻转）
-        blitColor(main.frameBufferId, pingFramebuffer, main.width, main.height, blurWidth, blurHeight, false);
-
-        // 2) 两轮可分离 9-tap 高斯卷积（此时 isRenderingWorld=false，使用原版 POSITION_TEX）
-        runSeparableGaussianPass(radiusScale);
-        runSeparableGaussianPass(radiusScale * 1.65f);
-
-        // 3) 将本帧世界+枪械深度快照回拷至主缓冲深度附件，再用硬件深度测试仅覆写世界背景像素
+    private void compositeDepthMasked(RenderTarget main, float alpha) {
+        // Restore this frame's hand depth only for the composite. Leave the GUI a clean depth buffer.
         GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, depthFramebuffer);
         GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, main.frameBufferId);
-        GlStateManager._glBlitFrameBuffer(0, 0, depthWidth, depthHeight,
-                0, 0, main.width, main.height, GL11.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
-
-        compositeBlurredToMainDepthMasked(main, compositeAlpha, depthMaskQuadZ(SHADER_HAND_DEPTH_CUTOFF));
-
-        // 4) 清空主缓冲深度回 1.0，保证后续 GUI 渲染看到干净的深度缓冲
-        GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, main.frameBufferId);
-        RenderSystem.depthMask(true);
-        GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT);
-
-        int err = GL11.glGetError();
-        restoreGlState(state);
-
-        if (err != GL11.GL_NO_ERROR) {
-            LOGGER.warn("[Z-Tweaks] Post-final depth-masked world blur failed with GL error 0x{}, disabling shader world blur",
-                    Integer.toHexString(err));
-            depthMaskUnsupported = true;
-            releaseDepthSnapshot();
+        try {
+            GlStateManager._glBlitFrameBuffer(0, 0, depthWidth, depthHeight,
+                    0, 0, main.width, main.height, GL11.GL_DEPTH_BUFFER_BIT, GL11.GL_NEAREST);
+            RenderSystem.enableDepthTest();
+            RenderSystem.depthFunc(GL11.GL_LESS);
+            compositeBlurredToMain(main, alpha, depthMaskQuadZ(SHADER_HAND_DEPTH_CUTOFF));
+        } finally {
+            GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, main.frameBufferId);
+            RenderSystem.depthMask(true);
+            GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT);
         }
     }
 
-    /** 按硬件深度测试（仅通过 z_frag < stored_depth 的世界背景像素）将 pingTexture 叠回主缓冲。 */
-    private void compositeBlurredToMainDepthMasked(RenderTarget main, float alpha, float quadZ) {
-        RenderSystem.setProjectionMatrix(ORTHO_01, VertexSorting.ORTHOGRAPHIC_Z);
-        PoseStack mv = RenderSystem.getModelViewStack();
-        mv.pushPose();
-        mv.setIdentity();
-        RenderSystem.applyModelViewMatrix();
-
-        RenderSystem.enableDepthTest();
-        RenderSystem.depthFunc(GL11.GL_LESS);
-        RenderSystem.depthMask(false);
-        RenderSystem.disableCull();
-        RenderSystem.setShader(GameRenderer::getPositionTexShader);
+    /** 将 pingTexture 按指定 RGB 透明度平滑叠加回主帧缓冲。 */
+    private void compositeBlurredToMain(RenderTarget main, float alpha, float quadZ) {
         RenderSystem.setShaderTexture(0, pingTexture);
-        RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
-
         GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, main.frameBufferId);
         GlStateManager._viewport(0, 0, main.width, main.height);
-
         RenderSystem.enableBlend();
         GL14.glBlendColor(1f, 1f, 1f, alpha);
         RenderSystem.blendFuncSeparate(
@@ -600,48 +538,6 @@ public final class ScreenBlur {
                 GlStateManager.SourceFactor.ZERO,
                 GlStateManager.DestFactor.ONE);
         drawFullscreenQuad(0f, 0f, quadZ);
-
-        GL14.glBlendColor(1f, 1f, 1f, 1f);
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.enableBlend();
-        RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
-        mv.popPose();
-        RenderSystem.applyModelViewMatrix();
-    }
-
-    /** 将 pingTexture 按指定 RGB 透明度平滑叠加回主帧缓冲（保持目标 alpha 与深度缓冲不变）。 */
-    private void compositeBlurredToMain(RenderTarget main, float alpha) {
-        RenderSystem.setProjectionMatrix(ORTHO_01, VertexSorting.ORTHOGRAPHIC_Z);
-        PoseStack mv = RenderSystem.getModelViewStack();
-        mv.pushPose();
-        mv.setIdentity();
-        RenderSystem.applyModelViewMatrix();
-
-        RenderSystem.disableDepthTest();
-        RenderSystem.depthMask(false);
-        RenderSystem.disableCull();
-        RenderSystem.setShader(GameRenderer::getPositionTexShader);
-        RenderSystem.setShaderTexture(0, pingTexture);
-        RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
-
-        GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, main.frameBufferId);
-        GlStateManager._viewport(0, 0, main.width, main.height);
-
-        RenderSystem.enableBlend();
-        GL14.glBlendColor(1f, 1f, 1f, alpha);
-        RenderSystem.blendFuncSeparate(
-                GlStateManager.SourceFactor.CONSTANT_ALPHA,
-                GlStateManager.DestFactor.ONE_MINUS_CONSTANT_ALPHA,
-                GlStateManager.SourceFactor.ZERO,
-                GlStateManager.DestFactor.ONE);
-        drawFullscreenQuad(0f, 0f);
-
-        GL14.glBlendColor(1f, 1f, 1f, 1f);
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.enableBlend();
-        RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
-        mv.popPose();
-        RenderSystem.applyModelViewMatrix();
     }
 
     /**
@@ -678,59 +574,80 @@ public final class ScreenBlur {
             ZtUi.clearBlur();
             return;
         }
-        if (!capturePanelBlur(main, strength, clampedProgress)) {
+        if (GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING) != main.frameBufferId
+                || !renderBlur(main, computePanelRadiusScale(strength, clampedProgress), 1f, BlurPass.PANEL)) {
             ZtUi.clearBlur();
             return;
         }
         ZtUi.setBlur(TEXTURE_ID, blurWidth, blurHeight, screenWidth, screenHeight);
     }
 
-    private boolean capturePanelBlur(RenderTarget main, float strength, float fadeProgress) {
-        // 确保当前绘制目标确为主帧缓冲（避免其他模组离线 UI FBO 导致采样错位）
-        int currentDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
-        if (currentDraw != main.frameBufferId) {
-            return false;
-        }
-        GlStateSnapshot state = captureGlState();
-        while (GL11.glGetError() != GL11.GL_NO_ERROR) {
+    private enum BlurPass { PANEL, WORLD, MASKED }
+
+    private static void drainErrors() {
+        // Avoid an unbounded loop if the driver has lost the context.
+        for (int i = 0; i < 16 && GL11.glGetError() != GL11.GL_NO_ERROR; i++) {
             // drain
         }
+    }
 
-        // 1) 主缓冲 → ping（顺带完成 Y 轴翻转以匹配 GUI 坐标系 v=0 在屏幕顶端）
-        blitColor(main.frameBufferId, pingFramebuffer, main.width, main.height, blurWidth, blurHeight, true);
+    private boolean renderBlur(RenderTarget main, float stride, float alpha, BlurPass pass) {
+        GlStateSnapshot state = captureGlState();
+        PoseStack mv = RenderSystem.getModelViewStack();
+        mv.pushPose();
+        boolean rendered = false;
+        try {
+            drainErrors();
+            if (state.scissor()) GL11.glDisable(GL11.GL_SCISSOR_TEST);
+            RenderSystem.setProjectionMatrix(ORTHO_01, VertexSorting.ORTHOGRAPHIC_Z);
+            mv.setIdentity();
+            RenderSystem.applyModelViewMatrix();
+            RenderSystem.disableDepthTest();
+            RenderSystem.depthMask(false);
+            RenderSystem.disableCull();
+            RenderSystem.setShader(GameRenderer::getPositionTexShader);
+            RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
 
-        // 2) 一轮可分离 9-tap 高斯卷积（ping → pong → ping）
-        float radiusScale = computePanelRadiusScale(strength, fadeProgress);
-        if (radiusScale > 0.0f) {
-            runSeparableGaussianPass(radiusScale);
+            // GUI UVs require a Y flip. Only the world passes composite back to the main target.
+            blitColor(main.frameBufferId, pingFramebuffer, main.width, main.height, blurWidth, blurHeight,
+                    pass == BlurPass.PANEL);
+            runSeparableGaussianPass(stride);
+            if (pass != BlurPass.PANEL) {
+                runSeparableGaussianPass(stride * 1.65f);
+                if (pass == BlurPass.MASKED) {
+                    compositeDepthMasked(main, alpha);
+                } else if (alpha >= 0.999f) {
+                    blitColor(pingFramebuffer, main.frameBufferId, blurWidth, blurHeight, main.width, main.height, false);
+                } else {
+                    compositeBlurredToMain(main, alpha, 0f);
+                }
+            }
+            int err = GL11.glGetError();
+            rendered = err == GL11.GL_NO_ERROR;
+            if (!rendered) {
+                LOGGER.warn("[Z-Tweaks] {} blur failed with GL error 0x{}", pass, Integer.toHexString(err));
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            LOGGER.warn("[Z-Tweaks] {} blur rendering failed", pass, failure);
+        } finally {
+            mv.popPose();
+            RenderSystem.applyModelViewMatrix();
+            restoreGlState(state);
         }
-
-        int err = GL11.glGetError();
-        restoreGlState(state);
-
-        if (err != GL11.GL_NO_ERROR) {
-            LOGGER.warn("[Z-Tweaks] Panel Gaussian blur failed with GL error 0x{}, disabling blur",
-                    Integer.toHexString(err));
-            disabled = true;
-            close();
-            return false;
+        if (!rendered) {
+            if (pass == BlurPass.MASKED) {
+                depthMaskUnsupported = true;
+                releaseDepthSnapshot();
+            } else {
+                disabled = true;
+                close();
+            }
         }
-        return true;
+        return rendered;
     }
 
     /** 在 ping ↔ pong 之间执行一次水平 + 垂直 9-tap 高斯卷积（输入 pingTexture，输出回到 pingFramebuffer）。 */
     private void runSeparableGaussianPass(float stride) {
-        RenderSystem.setProjectionMatrix(ORTHO_01, VertexSorting.ORTHOGRAPHIC_Z);
-        PoseStack mv = RenderSystem.getModelViewStack();
-        mv.pushPose();
-        mv.setIdentity();
-        RenderSystem.applyModelViewMatrix();
-
-        RenderSystem.disableDepthTest();
-        RenderSystem.depthMask(false);
-        RenderSystem.disableCull();
-        RenderSystem.setShader(GameRenderer::getPositionTexShader);
-        RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
         GlStateManager._viewport(0, 0, blurWidth, blurHeight);
 
         // Pass A：水平 9-tap（pingTexture → pongFramebuffer）
@@ -742,13 +659,6 @@ public final class ScreenBlur {
         GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, pingFramebuffer);
         RenderSystem.setShaderTexture(0, pongTexture);
         drawGaussianTaps(0f, stride / blurHeight);
-
-        GL14.glBlendColor(1f, 1f, 1f, 1f);
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.enableBlend();
-        RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
-        mv.popPose();
-        RenderSystem.applyModelViewMatrix();
     }
 
     private static void drawGaussianTaps(float stepU, float stepV) {
@@ -781,72 +691,92 @@ public final class ScreenBlur {
         BufferUploader.drawWithShader(buf.end());
     }
 
+    record BlurSize(int width, int height) {
+        static BlurSize forFrame(int width, int height) {
+            // A minimized or resizing window can be one pixel wide. Never upscale one
+            // dimension to satisfy a minimum on the other axis.
+            double scale = Math.min(0.25, 640.0 / Math.max(1, Math.max(width, height)));
+            return new BlurSize(Math.max(1, (int) Math.round(width * scale)),
+                    Math.max(1, (int) Math.round(height * scale)));
+        }
+    }
+
     private void rebuild(Minecraft minecraft, RenderTarget main, int guiWidth, int guiHeight) {
-        close();
-        frameWidth = main.width;
-        frameHeight = main.height;
+        BlurSize size = BlurSize.forFrame(main.width, main.height);
         screenWidth = Math.max(1, guiWidth);
         screenHeight = Math.max(1, guiHeight);
-
-        // 1/4 分辨率作为高斯卷积工作缓冲（2560×1406 → 640×352），兼具丝滑细腻与极低开销
-        blurWidth = Math.max(160, Math.min(640, frameWidth / 4));
-        blurHeight = Math.max(90, Math.round(blurWidth * (frameHeight / (float) frameWidth)));
+        if (pingFramebuffer != -1 && pongFramebuffer != -1 && textureWrapper != null
+                && size.width() == blurWidth && size.height() == blurHeight) {
+            frameWidth = main.width;
+            frameHeight = main.height;
+            return;
+        }
+        // The shader pass has already captured the current depth. Do not close its FBO here.
+        releaseColorBuffers();
+        frameWidth = main.width;
+        frameHeight = main.height;
+        blurWidth = size.width();
+        blurHeight = size.height();
 
         int previousDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
         int previousRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        int previousTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        try {
+            // Retain ownership of partially allocated resources if a later call fails.
+            pingTexture = TextureUtil.generateTextureId();
+            prepareLinearTexture(pingTexture, blurWidth, blurHeight);
+            pingFramebuffer = GlStateManager.glGenFramebuffers();
+            if (!attachTexture(pingFramebuffer, pingTexture)) {
+                disabled = true;
+                return;
+            }
+            pongTexture = TextureUtil.generateTextureId();
+            prepareLinearTexture(pongTexture, blurWidth, blurHeight);
+            pongFramebuffer = GlStateManager.glGenFramebuffers();
+            if (!attachTexture(pongFramebuffer, pongTexture)) {
+                disabled = true;
+                return;
+            }
 
-        pingTexture = createLinearTexture(blurWidth, blurHeight);
-        pingFramebuffer = createFramebuffer(pingTexture);
-        pongTexture = createLinearTexture(blurWidth, blurHeight);
-        pongFramebuffer = createFramebuffer(pongTexture);
-
-        GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, previousRead);
-        GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, previousDraw);
-
-        if (pingFramebuffer == -1 || pongFramebuffer == -1) {
-            LOGGER.warn("[Z-Tweaks] Gaussian blur framebuffer setup failed, disabling blur");
+            TextureManager textureManager = minecraft.getTextureManager();
+            textureWrapper = new FboTextureWrapper(pingTexture);
+            textureManager.register(TEXTURE_ID, textureWrapper);
+        } catch (RuntimeException | LinkageError failure) {
             disabled = true;
-            close();
+            LOGGER.warn("[Z-Tweaks] Disabling blur after framebuffer setup failed", failure);
             return;
+        } finally {
+            GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, previousRead);
+            GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, previousDraw);
+            GlStateManager._bindTexture(previousTexture);
+            if (disabled) close();
         }
-
-        TextureManager textureManager = minecraft.getTextureManager();
-        textureManager.release(TEXTURE_ID);
-        textureWrapper = new FboTextureWrapper(pingTexture);
-        textureManager.register(TEXTURE_ID, textureWrapper);
-
         if (!loggedInit) {
             loggedInit = true;
             LOGGER.info("[Z-Tweaks] GPU separable 9-tap Gaussian blur ready ({}x{} -> {}x{})",
                     frameWidth, frameHeight, blurWidth, blurHeight);
         }
-        ZtUi.clearBlur();
     }
 
-    private static int createLinearTexture(int width, int height) {
-        int tex = TextureUtil.generateTextureId();
+    private static void prepareLinearTexture(int tex, int width, int height) {
         TextureUtil.prepareImage(tex, width, height);
         GlStateManager._bindTexture(tex);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
-        GlStateManager._bindTexture(0);
-        return tex;
     }
 
-    private static int createFramebuffer(int colorTex) {
-        int fbo = GlStateManager.glGenFramebuffers();
+    private static boolean attachTexture(int fbo, int colorTex) {
         GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
         GlStateManager._glFramebufferTexture2D(GL30.GL_FRAMEBUFFER,
                 GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, colorTex, 0);
         int status = GlStateManager.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
         if (status != GL30.GL_FRAMEBUFFER_COMPLETE) {
             LOGGER.warn("[Z-Tweaks] Gaussian blur framebuffer incomplete (status 0x{})", Integer.toHexString(status));
-            GlStateManager._glDeleteFramebuffers(fbo);
-            return -1;
+            return false;
         }
-        return fbo;
+        return true;
     }
 
     private static void blitColor(int srcFbo, int dstFbo, int srcW, int srcH,
@@ -864,50 +794,37 @@ public final class ScreenBlur {
         releaseDepthSnapshot();
 
         int prevTex = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        GlStateManager._bindTexture(mainDepthTex);
-        int queriedFormat = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_INTERNAL_FORMAT);
-        GlStateManager._bindTexture(prevTex);
-        int internalFormat = queriedFormat > 0 ? queriedFormat : GL14.GL_DEPTH_COMPONENT24;
+        int internalFormat;
+        try {
+            GlStateManager._bindTexture(mainDepthTex);
+            int format = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_INTERNAL_FORMAT);
+            internalFormat = format > 0 ? format : GL14.GL_DEPTH_COMPONENT24;
 
-        int previousDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
-        int previousRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
-        while (GL11.glGetError() != GL11.GL_NO_ERROR) {
-            // drain
+            depthTexture = TextureUtil.generateTextureId();
+            GlStateManager._bindTexture(depthTexture);
+            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, internalFormat, main.width, main.height, 0,
+                    depthFormatForInternal(internalFormat), depthTypeForInternal(internalFormat), (ByteBuffer) null);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+        } finally {
+            GlStateManager._bindTexture(prevTex);
         }
 
-        int tex = TextureUtil.generateTextureId();
-        GlStateManager._bindTexture(tex);
-        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, internalFormat, main.width, main.height, 0,
-                depthFormatForInternal(internalFormat), depthTypeForInternal(internalFormat), (ByteBuffer) null);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
-        GlStateManager._bindTexture(prevTex);
-
-        int fbo = GlStateManager.glGenFramebuffers();
-        GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo);
+        depthFramebuffer = GlStateManager.glGenFramebuffers();
+        GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, depthFramebuffer);
         GlStateManager._glFramebufferTexture2D(GL30.GL_FRAMEBUFFER,
-                depthAttachmentForInternal(internalFormat), GL11.GL_TEXTURE_2D, tex, 0);
+                depthAttachmentForInternal(internalFormat), GL11.GL_TEXTURE_2D, depthTexture, 0);
         GL11.glDrawBuffer(GL11.GL_NONE);
         GL11.glReadBuffer(GL11.GL_NONE);
         int status = GlStateManager.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER);
         int err = GL11.glGetError();
-
-        GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, previousRead);
-        GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, previousDraw);
-
         if (status != GL30.GL_FRAMEBUFFER_COMPLETE || err != GL11.GL_NO_ERROR) {
             LOGGER.warn("[Z-Tweaks] Shader depth snapshot FBO incomplete (status 0x{}, err 0x{}, fmt 0x{})",
                     Integer.toHexString(status), Integer.toHexString(err), Integer.toHexString(internalFormat));
-            GlStateManager._glDeleteFramebuffers(fbo);
-            TextureUtil.releaseTextureId(tex);
-            depthMaskUnsupported = true;
             return false;
         }
-
-        depthTexture = tex;
-        depthFramebuffer = fbo;
         depthWidth = main.width;
         depthHeight = main.height;
         depthSourceTexId = mainDepthTex;
@@ -935,6 +852,8 @@ public final class ScreenBlur {
                                    int vpX, int vpY, int vpW, int vpH,
                                    boolean scissor, boolean depthTest, boolean depthMask,
                                    int depthFunc, boolean cull, boolean blend,
+                                   int srcRgb, int dstRgb, int srcAlpha, int dstAlpha, float[] blendColor,
+                                   ShaderInstance shader, int texture, float red, float green, float blue, float alpha,
                                    Matrix4f proj, VertexSorting sort) {
     }
 
@@ -950,12 +869,15 @@ public final class ScreenBlur {
         int depthFunc = GL11.glGetInteger(GL11.GL_DEPTH_FUNC);
         boolean cull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
         boolean blend = GL11.glIsEnabled(GL11.GL_BLEND);
-        if (scissor) {
-            GL11.glDisable(GL11.GL_SCISSOR_TEST);
-        }
+        float[] blendColor = new float[4];
+        GL11.glGetFloatv(EXTBlendColor.GL_BLEND_COLOR_EXT, blendColor);
+        float[] color = RenderSystem.getShaderColor();
         return new GlStateSnapshot(readFbo, drawFbo, readBuf,
                 vp[0], vp[1], vp[2], vp[3],
                 scissor, depthTest, depthMask, depthFunc, cull, blend,
+                GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB), GL11.glGetInteger(GL14.GL_BLEND_DST_RGB),
+                GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA), GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA), blendColor,
+                RenderSystem.getShader(), RenderSystem.getShaderTexture(0), color[0], color[1], color[2], color[3],
                 new Matrix4f(RenderSystem.getProjectionMatrix()),
                 RenderSystem.getVertexSorting());
     }
@@ -981,18 +903,27 @@ public final class ScreenBlur {
         } else {
             RenderSystem.disableCull();
         }
+        float[] blendColor = s.blendColor();
+        GL14.glBlendColor(blendColor[0], blendColor[1], blendColor[2], blendColor[3]);
+        RenderSystem.blendFuncSeparate(s.srcRgb(), s.dstRgb(), s.srcAlpha(), s.dstAlpha());
         if (s.blend()) {
             RenderSystem.enableBlend();
         } else {
             RenderSystem.disableBlend();
         }
-        RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+        RenderSystem.setShader(s::shader);
+        RenderSystem.setShaderTexture(0, s.texture());
+        RenderSystem.setShaderColor(s.red(), s.green(), s.blue(), s.alpha());
     }
 
-    /** 屏幕关闭 / 重建前释放纹理与 FBO；保持 GlStateManager 状态一致。 */
+    /** 屏幕关闭时释放纹理与 FBO，保持 GlStateManager 状态一致。 */
     public void close() {
-        ZtUi.clearBlur();
         releaseDepthSnapshot();
+        releaseColorBuffers();
+    }
+
+    private void releaseColorBuffers() {
+        ZtUi.clearBlur();
         if (textureWrapper != null) {
             Minecraft.getInstance().getTextureManager().release(TEXTURE_ID);
             textureWrapper = null;

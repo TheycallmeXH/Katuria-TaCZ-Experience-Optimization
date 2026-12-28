@@ -24,6 +24,7 @@ import net.minecraftforge.fml.ModList;
 import net.minecraftforge.fml.common.Mod;
 import org.slf4j.Logger;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.util.function.Consumer;
 
@@ -44,6 +45,7 @@ public final class ZtRefitTakeover {
     private static final ScreenBlur SHARED_SCREEN_BLUR = new ScreenBlur();
     private static final ScreenBlur.FadeController BLUR_FADE = new ScreenBlur.FadeController();
     private static final PerspectiveGuard PERSPECTIVE_GUARD = new PerspectiveGuard();
+    private static WeakReference<Screen> activeRefit = new WeakReference<>(null);
     private static float lastBlurStrength = 0.0f;
     private static boolean shaderWorldBlurAppliedThisFrame = false;
 
@@ -704,9 +706,9 @@ public final class ZtRefitTakeover {
     public static void onScreenOpeningState(ScreenEvent.Opening event) {
         Minecraft mc = Minecraft.getInstance();
         Screen newScreen = event.getNewScreen();
-        Screen currentScreen = event.getScreen();
 
         if (newScreen instanceof ZtRefitScreen) {
+            activeRefit = new WeakReference<>(newScreen);
             enterRefitPerspective(mc);
             ThemeSpec spec = ThemeRegistry.resolve(ZtConfig.THEME.get());
             boolean themeAllowsBlur = spec.blur().enabled() && spec.theme().surface() != ZtTheme.Surface.SOLID;
@@ -720,23 +722,27 @@ public final class ZtRefitTakeover {
             return;
         }
 
-        if (newScreen == null) {
-            restorePerspective(mc);
-            if (currentScreen instanceof ZtRefitScreen) {
-                if (!ZtConfig.BLUR.get() || effectiveFadeOutMs() <= 1e-4f) {
-                    resetBlurState();
-                } else {
-                    // 返回游戏世界时启动平滑淡出（1P 在 onRenderHand，3P 在 onRenderLevelStage 衰减至 0）
-                    BLUR_FADE.setTarget(false, System.nanoTime(), effectiveFadeInMs(), effectiveFadeOutMs());
-                }
-            }
-            return;
-        }
+        // Forge posts Closing, but no Opening, when setScreen(null) returns to play.
+        if (newScreen == null) return;
+        activeRefit.clear();
 
         // 切换到其他任意界面（暂停菜单、配置屏、背包、断线界面等）：立即恢复视角并清理模糊
         restorePerspective(mc);
         if (BLUR_FADE.isActive() || SHARED_SCREEN_BLUR.isInitialized()) {
             resetBlurState();
+        }
+    }
+
+    @SubscribeEvent
+    public static void onScreenClosing(ScreenEvent.Closing event) {
+        // Opening runs before Closing on replacement. Ignore an older instance being replaced.
+        if (event.getScreen() != activeRefit.get()) return;
+        activeRefit.clear();
+        restorePerspective(Minecraft.getInstance());
+        if (!ZtConfig.BLUR.get() || effectiveFadeOutMs() <= 1e-4f) {
+            resetBlurState();
+        } else {
+            BLUR_FADE.setTarget(false, System.nanoTime(), effectiveFadeInMs(), effectiveFadeOutMs());
         }
     }
 

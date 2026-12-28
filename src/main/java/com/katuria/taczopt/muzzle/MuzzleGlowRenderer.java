@@ -1,6 +1,5 @@
 package com.katuria.taczopt.muzzle;
 
-import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -31,7 +30,6 @@ import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderStateShard;
 import net.minecraft.client.renderer.RenderType;
-import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.LivingEntity;
@@ -49,7 +47,7 @@ import java.util.List;
 /**
  * Pure client-side emissive glow overlay renderer for heated gun muzzles.
  * <p>
- * Uses {@link RenderType#eyes(ResourceLocation)} backed by a 1x1 solid white {@link DynamicTexture},
+ * Uses the vanilla white texture and eyes shader,
  * {@link LightTexture#FULL_BRIGHT}, and TaCZ's {@link UnshadedVertexConsumer} so the additive
  * incandescent overlay preserves underlying metal detail, depth testing (no wall-hack), and
  * translucent sorting under both vanilla rendering and Oculus shaders without mutating global GL state.
@@ -71,10 +69,6 @@ public final class MuzzleGlowRenderer {
     };
     private static int capturedMuzzleAttachmentCount = 0;
     private static final PoseStack REPLAY_POSE_STACK = new PoseStack();
-
-    private static ResourceLocation whiteTextureId;
-    private static DynamicTexture whiteTexture;
-    private static RenderType cachedGlowRenderType;
 
     private static final class CapturedAttachment {
         BedrockAttachmentModel model;
@@ -122,20 +116,11 @@ public final class MuzzleGlowRenderer {
     }
 
     /**
-     * Releases the 1x1 white dynamic texture on resource reload so it is cleanly re-created on next draw.
+     * Discard captured model references. The texture manager owns the vanilla white texture.
      */
     public static void onResourceReload() {
         ACTIVE_ATTACHMENT_TYPES.clear();
         clearCapturedAttachments();
-        if (whiteTexture != null) {
-            try {
-                whiteTexture.close();
-            } catch (Throwable ignored) {
-            }
-            whiteTexture = null;
-        }
-        whiteTextureId = null;
-        cachedGlowRenderType = null;
     }
 
     /**
@@ -230,10 +215,7 @@ public final class MuzzleGlowRenderer {
                 return;
             }
 
-            RenderType glowType = getOrCreateGlowRenderType();
-            if (glowType == null) {
-                return;
-            }
+            RenderType glowType = GlowRenderTypes.MUZZLE;
 
             int safeOverlay = overlay == 0 ? OverlayTexture.NO_OVERLAY : overlay;
 
@@ -244,10 +226,11 @@ public final class MuzzleGlowRenderer {
 
             // CRITICAL: Never illuminate built-in muzzle/barrel underneath a non-bayonet muzzle attachment.
             // Bayonets (show_muzzle = true / melee data) DO leave the built-in muzzle exposed and allowed.
-            if (hasEquippedHeatingMuzzleAttachment(gunModel, gunItem)) {
+            ItemStack muzzle = resolveCurrentMuzzleStack(gunModel, gunItem);
+            if (!muzzle.isEmpty() && !isBayonetOrNonHeatingMuzzle(muzzle)) {
                 // Adapter-based muzzle attachments (display JSON "adapter": "<nodeName>", no standalone model)
                 // render inside the gun model's attachment_adapter bone rather than BedrockAttachmentModel.
-                String adapterNodeName = resolveEquippedAdapterMuzzleNodeName(gunModel, gunItem);
+                String adapterNodeName = resolveEquippedAdapterMuzzleNodeName(muzzle);
                 if (adapterNodeName != null) {
                     MuzzlePartLocator.ResolvedTarget adapterTarget =
                             MuzzlePartLocator.resolveAdapterMuzzleTarget(gunModel, adapterNodeName);
@@ -365,7 +348,7 @@ public final class MuzzleGlowRenderer {
         if (snapshot == null || poseStack == null || bufferSource == null) {
             return;
         }
-        if (ItemPreviewRenderContext.isPreview()) {
+        if (ItemPreviewRenderContext.isPreview() || OculusCompat.isRenderShadow()) {
             return;
         }
         LivingEntity holder = ThirdPersonMuzzleParticleManager.currentEntity;
@@ -384,7 +367,8 @@ public final class MuzzleGlowRenderer {
         if (display == null) {
             return;
         }
-        BedrockGunModel gunModel = display.getGunModel();
+        var lod = snapshot.useLod() ? display.getLodModel() : null;
+        BedrockGunModel gunModel = lod != null ? lod.getLeft() : display.getGunModel();
         if (gunModel == null) {
             return;
         }
@@ -394,10 +378,7 @@ public final class MuzzleGlowRenderer {
         }
 
         ItemStack muzzleStack = resolveEffectiveMuzzleStack(iGun, gunItem);
-        RenderType glowType = getOrCreateGlowRenderType();
-        if (glowType == null) {
-            return;
-        }
+        RenderType glowType = GlowRenderTypes.MUZZLE;
         int safeOverlay = overlay == 0 ? OverlayTexture.NO_OVERLAY : overlay;
         boolean accelerated = ARCompat.shouldAccelerate();
         if (accelerated) {
@@ -419,6 +400,7 @@ public final class MuzzleGlowRenderer {
                         gunModel,
                         gunItem,
                         muzzleStack,
+                        snapshot.useLod(),
                         poseStack,
                         vc,
                         safeOverlay,
@@ -444,6 +426,7 @@ public final class MuzzleGlowRenderer {
             BedrockGunModel gunModel,
             ItemStack gunItem,
             ItemStack muzzleStack,
+            boolean useLod,
             PoseStack poseStack,
             VertexConsumer vc,
             int overlay,
@@ -461,9 +444,13 @@ public final class MuzzleGlowRenderer {
         BedrockAttachmentModel attachmentModel = index.getAttachmentModel();
         ClientAttachmentVariantIndex variant =
                 TimelessAPI.getClientAttachmentVariantIndex(muzzleStack).orElse(null);
-        if (variant != null && variant.isReplaceMode() && variant.getAttachmentModel() != null) {
+        if (variant != null && variant.isReplaceMode() && variant.getAttachmentModel() != null
+                && variant.getModelTexture() != null) {
             attachmentModel = variant.getAttachmentModel();
         }
+        // Match TaCZ DisplayGunGeometry: the far model overrides the replacement variant.
+        var lod = useLod ? index.getLodModel() : null;
+        if (lod != null) attachmentModel = lod.getLeft();
         if (attachmentModel == null) {
             String adapterNodeName = index.getAdapterNodeName();
             if (adapterNodeName != null && !adapterNodeName.isEmpty()) {
@@ -480,24 +467,13 @@ public final class MuzzleGlowRenderer {
             return;
         }
 
-        BedrockPart muzzlePos = gunModel.getNode("muzzle_pos");
-        if (muzzlePos == null) {
-            return;
-        }
-
-        // Walk ancestor chain from root down to muzzle_pos
-        Deque<BedrockPart> chain = new ArrayDeque<>();
-        BedrockPart cursor = muzzlePos;
-        int guard = 0;
-        while (cursor != null && guard++ < 64) {
-            chain.push(cursor);
-            cursor = cursor.getParent();
-        }
+        List<BedrockPart> chain = MuzzlePartLocator.muzzleMountPath(gunModel);
+        if (chain.isEmpty()) return;
 
         poseStack.pushPose();
         try {
-            while (!chain.isEmpty()) {
-                chain.pop().translateAndRotateAndScale(poseStack);
+            for (int i = 0; i < chain.size(); ++i) {
+                chain.get(i).translateAndRotateAndScale(poseStack);
             }
             // Matches AttachmentRender.renderAttachment translation
             poseStack.translate(0.0, -1.5, 0.0);
@@ -625,7 +601,7 @@ public final class MuzzleGlowRenderer {
         EnumMap<AttachmentType, ItemStack> current = gunModel.getCurrentAttachmentItem();
         if (current != null) {
             ItemStack muzzle = current.get(AttachmentType.MUZZLE);
-            if (muzzle != null && !muzzle.isEmpty()) {
+            if (muzzle != null) {
                 return muzzle;
             }
         }
@@ -636,16 +612,7 @@ public final class MuzzleGlowRenderer {
         return resolveEffectiveMuzzleStack(iGun, gunItem);
     }
 
-    private static boolean hasEquippedHeatingMuzzleAttachment(BedrockGunModel gunModel, ItemStack gunItem) {
-        ItemStack muzzle = resolveCurrentMuzzleStack(gunModel, gunItem);
-        return !muzzle.isEmpty() && !isBayonetOrNonHeatingMuzzle(muzzle);
-    }
-
-    private static String resolveEquippedAdapterMuzzleNodeName(BedrockGunModel gunModel, ItemStack gunItem) {
-        ItemStack muzzle = resolveCurrentMuzzleStack(gunModel, gunItem);
-        if (muzzle.isEmpty() || isBayonetOrNonHeatingMuzzle(muzzle)) {
-            return null;
-        }
+    private static String resolveEquippedAdapterMuzzleNodeName(ItemStack muzzle) {
         IAttachment iAttachment = IAttachment.getIAttachmentOrNull(muzzle);
         if (iAttachment == null) {
             return null;
@@ -700,7 +667,7 @@ public final class MuzzleGlowRenderer {
     }
 
     private static boolean isRefitOrPreview(ItemDisplayContext ctx) {
-        if (ItemPreviewRenderContext.isPreview()) {
+        if (ItemPreviewRenderContext.isPreview() || OculusCompat.isRenderShadow()) {
             return true;
         }
         if ((ctx == ItemDisplayContext.FIRST_PERSON_RIGHT_HAND || ctx == ItemDisplayContext.FIRST_PERSON_LEFT_HAND)
@@ -734,34 +701,6 @@ public final class MuzzleGlowRenderer {
         }
     }
 
-    private static RenderType getOrCreateGlowRenderType() {
-        if (cachedGlowRenderType != null) {
-            return cachedGlowRenderType;
-        }
-        ResourceLocation tex = getOrCreateWhiteTexture();
-        if (tex == null) {
-            return null;
-        }
-        cachedGlowRenderType = GlowRenderTypes.createMuzzleGlow(tex);
-        return cachedGlowRenderType;
-    }
-
-    private static ResourceLocation getOrCreateWhiteTexture() {
-        if (whiteTextureId != null) {
-            return whiteTextureId;
-        }
-        Minecraft mc = Minecraft.getInstance();
-        if (mc == null || mc.getTextureManager() == null) {
-            return null;
-        }
-        NativeImage image = new NativeImage(1, 1, false);
-        image.setPixelRGBA(0, 0, 0xFFFFFFFF);
-        DynamicTexture tex = new DynamicTexture(image);
-        whiteTexture = tex;
-        whiteTextureId = mc.getTextureManager().register("kteo_muzzle_heat_white", tex);
-        return whiteTextureId;
-    }
-
     /**
      * Custom additive emissive {@link RenderType} using Minecraft's built-in
      * {@link RenderStateShard#POLYGON_OFFSET_LAYERING} so screen-space depth bias keeps the glow
@@ -770,6 +709,9 @@ public final class MuzzleGlowRenderer {
      * Accelerated Rendering ({@code sortOnUpload = false}) and Oculus shaders.
      */
     private static final class GlowRenderTypes extends RenderType {
+        private static final RenderType MUZZLE = createMuzzleGlow(
+                new ResourceLocation("minecraft", "textures/misc/white.png"));
+
         private GlowRenderTypes(
                 String name,
                 VertexFormat format,

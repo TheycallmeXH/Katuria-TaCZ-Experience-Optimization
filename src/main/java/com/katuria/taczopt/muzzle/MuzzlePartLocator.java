@@ -5,10 +5,9 @@ import com.tacz.guns.client.model.BedrockGunModel;
 import com.tacz.guns.client.model.FunctionalBedrockPart;
 import com.tacz.guns.client.model.bedrock.BedrockPart;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -32,12 +31,16 @@ import java.util.Objects;
  */
 public final class MuzzlePartLocator {
     public static final int DEFAULT_CACHE_CAPACITY = 128;
+    private static final int MAX_DEPTH = 64;
+    private static final int MAX_BONES = 4096;
 
     private static final BoundedPartCache<ModelIdentityKey, List<ResolvedTarget>> GUN_BUILT_IN_CACHE =
             new BoundedPartCache<>(DEFAULT_CACHE_CAPACITY);
     private static final BoundedPartCache<ModelIdentityKey, List<BedrockPart>> ATTACHMENT_CACHE =
             new BoundedPartCache<>(DEFAULT_CACHE_CAPACITY);
     private static final BoundedPartCache<AdapterNodeKey, ResolvedTarget> ADAPTER_CACHE =
+            new BoundedPartCache<>(DEFAULT_CACHE_CAPACITY);
+    private static final BoundedPartCache<ModelIdentityKey, List<BedrockPart>> MOUNT_CACHE =
             new BoundedPartCache<>(DEFAULT_CACHE_CAPACITY);
 
     private MuzzlePartLocator() {
@@ -64,7 +67,7 @@ public final class MuzzlePartLocator {
             return cached != null ? cached : Collections.emptyList();
         }
 
-        List<ResolvedTarget> resolved = scanGunModelForBuiltInMuzzle(gunModel);
+        List<ResolvedTarget> resolved = scanGunModelForBuiltInMuzzle(gunModel.getShouldRender());
         if (resolved.isEmpty()) {
             GUN_BUILT_IN_CACHE.putNegative(key);
             return Collections.emptyList();
@@ -89,7 +92,7 @@ public final class MuzzlePartLocator {
         }
 
         List<BedrockPart> roots = attachmentModel.getShouldRender();
-        if (roots == null || roots.isEmpty()) {
+        if (!safeHierarchy(roots)) {
             ATTACHMENT_CACHE.putNegative(key);
             return Collections.emptyList();
         }
@@ -123,33 +126,44 @@ public final class MuzzlePartLocator {
             return ADAPTER_CACHE.get(key);
         }
 
-        BedrockPart target = gunModel.getNode(adapterNodeName);
-        if (target == null) {
-            BedrockPart adapterContainer = gunModel.getNode("attachment_adapter");
-            if (adapterContainer != null && adapterContainer.children != null) {
-                for (BedrockPart child : adapterContainer.children) {
-                    if (child != null && adapterNodeName.equals(child.name)) {
-                        target = child;
-                        break;
-                    }
-                }
-            }
-        }
-        if (target == null || !hasRenderableGeometry(target, true)) {
-            ADAPTER_CACHE.putNegative(key);
-            return null;
-        }
-
-        Deque<BedrockPart> ancestors = new ArrayDeque<>();
-        BedrockPart cursor = target.getParent();
-        int guard = 0;
-        while (cursor != null && guard++ < 64) {
-            ancestors.push(cursor);
-            cursor = cursor.getParent();
-        }
-        ResolvedTarget resolved = new ResolvedTarget(List.copyOf(ancestors), target);
+        ResolvedTarget resolved = scanAdapter(gunModel.getNode("attachment_adapter"), adapterNodeName);
         ADAPTER_CACHE.putPositive(key, resolved);
         return resolved;
+    }
+
+    static ResolvedTarget scanAdapter(BedrockPart container, String name) {
+        // TaCZ's attachmentAdapterNodeRender only toggles direct children. A global lookup
+        // could accidentally select "gun" or any other unrelated bone from a malformed pack.
+        if (container == null || name == null) return null;
+        for (BedrockPart child : container.children) {
+            if (child == null || !name.equals(child.name)) continue;
+            if (!safeHierarchy(List.of(child)) || !hasRenderableGeometry(child, true)) return null;
+            List<BedrockPart> path = transformPath(container);
+            return path.isEmpty() ? null : new ResolvedTarget(path, child);
+        }
+        return null;
+    }
+
+    /** Cache live bone references, not their current matrices. Animation still updates every frame. */
+    static List<BedrockPart> muzzleMountPath(BedrockGunModel model) {
+        ModelIdentityKey key = new ModelIdentityKey(model);
+        List<BedrockPart> path = MOUNT_CACHE.get(key);
+        if (path == null) {
+            path = transformPath(model.getNode("muzzle_pos"));
+            MOUNT_CACHE.putPositive(key, path);
+        }
+        return path;
+    }
+
+    private static List<BedrockPart> transformPath(BedrockPart node) {
+        List<BedrockPart> path = new ArrayList<>();
+        while (node != null) {
+            if (path.size() >= MAX_DEPTH) return List.of();
+            path.add(node);
+            node = node.getParent();
+        }
+        Collections.reverse(path);
+        return List.copyOf(path);
     }
 
     /**
@@ -159,11 +173,30 @@ public final class MuzzlePartLocator {
         GUN_BUILT_IN_CACHE.clear();
         ATTACHMENT_CACHE.clear();
         ADAPTER_CACHE.clear();
+        MOUNT_CACHE.clear();
     }
 
-    private static List<ResolvedTarget> scanGunModelForBuiltInMuzzle(BedrockGunModel gunModel) {
-        List<BedrockPart> roots = gunModel.getShouldRender();
-        if (roots == null || roots.isEmpty()) {
+    // Validate only on cache misses. The draw path replays these same subtrees recursively.
+    private static boolean safeHierarchy(List<BedrockPart> roots) {
+        if (roots == null || roots.isEmpty()) return false;
+        var seen = new IdentityHashMap<BedrockPart, Boolean>();
+        for (BedrockPart root : roots) {
+            if (!checkBone(root, seen, 0)) return false;
+        }
+        return true;
+    }
+
+    private static boolean checkBone(BedrockPart bone, IdentityHashMap<BedrockPart, Boolean> seen, int depth) {
+        if (bone == null || depth >= MAX_DEPTH || seen.size() >= MAX_BONES
+                || seen.put(bone, Boolean.TRUE) != null) return false;
+        for (BedrockPart child : bone.children) {
+            if (!checkBone(child, seen, depth + 1)) return false;
+        }
+        return true;
+    }
+
+    static List<ResolvedTarget> scanGunModelForBuiltInMuzzle(List<BedrockPart> roots) {
+        if (!safeHierarchy(roots)) {
             return Collections.emptyList();
         }
 
@@ -172,19 +205,33 @@ public final class MuzzlePartLocator {
         List<BedrockPart> pathStack = new ArrayList<>();
 
         for (BedrockPart root : roots) {
-            if (root == null) {
-                continue;
-            }
-            bestTier = collectBuiltInCandidates(root, pathStack, bestTier, bestMatches);
+            bestTier = collectBuiltInCandidates(root, pathStack, bestTier, Integer.MAX_VALUE, bestMatches);
         }
+        // A misnamed wrapper containing the entire gun is never a reliable muzzle.
+        if (bestMatches.isEmpty()) return List.of();
+        for (BedrockPart root : roots) {
+            if (hasOtherGeometry(root, bestMatches)) return bestMatches;
+        }
+        return List.of();
+    }
 
-        return bestMatches;
+    private static boolean hasOtherGeometry(BedrockPart part, List<ResolvedTarget> targets) {
+        if (isExcludedSubtreeName(part.name)) return false;
+        for (ResolvedTarget target : targets) {
+            if (target.targetPart() == part) return false;
+        }
+        if (!part.cubes.isEmpty() && !isExcludedPartName(part.name)) return true;
+        for (BedrockPart child : part.children) {
+            if (hasOtherGeometry(child, targets)) return true;
+        }
+        return false;
     }
 
     private static int collectBuiltInCandidates(
             BedrockPart part,
             List<BedrockPart> ancestorStack,
             int bestTier,
+            int ancestorTier,
             List<ResolvedTarget> bestMatches
     ) {
         if (part == null) {
@@ -195,25 +242,22 @@ public final class MuzzlePartLocator {
         }
 
         int tier = classifyBuiltInPartTier(part.name);
-        if (tier > 0 && tier <= bestTier && hasRenderableGeometry(part, false)) {
+        if (tier > 0 && tier <= bestTier && tier < ancestorTier && hasRenderableGeometry(part, false)) {
             if (tier < bestTier) {
                 bestTier = tier;
                 bestMatches.clear();
             }
             bestMatches.add(new ResolvedTarget(List.copyOf(ancestorStack), part));
-            // For Tier 1/2 (muzzle_default or dedicated built-in muzzle/brake/suppressor),
-            // do not descend into children (prevents double-draw).
-            // For Tier 3 (barrel), keep descending so a stricter Tier 1/2 child (e.g. cz75, m249,
-            // m95, m107 where muzzle_default sits inside barrel) overrides the whole barrel.
-            if (tier <= 2) {
-                return bestTier;
-            }
+            // The renderer draws an entire subtree. Nested barrels must not be emitted
+            // again, but a more precise child such as muzzle_default still takes priority.
+            if (tier == 1) return bestTier;
+            ancestorTier = tier;
         }
 
         if (part.children != null && !part.children.isEmpty()) {
             ancestorStack.add(part);
             for (BedrockPart child : part.children) {
-                bestTier = collectBuiltInCandidates(child, ancestorStack, bestTier, bestMatches);
+                bestTier = collectBuiltInCandidates(child, ancestorStack, bestTier, ancestorTier, bestMatches);
             }
             ancestorStack.remove(ancestorStack.size() - 1);
         }

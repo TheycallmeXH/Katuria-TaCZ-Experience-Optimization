@@ -15,6 +15,29 @@ class ScreenBlurFadeTest {
     private static final long MS = 1_000_000L;
 
     @Test
+    void colorBuffersKeepNormalQuarterScaleAndReuseEffectiveSizes() {
+        assertEquals(new ScreenBlur.BlurSize(480, 270), ScreenBlur.BlurSize.forFrame(1920, 1080));
+        assertEquals(new ScreenBlur.BlurSize(640, 352), ScreenBlur.BlurSize.forFrame(2560, 1406));
+        assertEquals(new ScreenBlur.BlurSize(640, 360), ScreenBlur.BlurSize.forFrame(3840, 2160));
+        assertEquals(ScreenBlur.BlurSize.forFrame(1920, 1080), ScreenBlur.BlurSize.forFrame(1921, 1081));
+        assertEquals(ScreenBlur.BlurSize.forFrame(3840, 2160), ScreenBlur.BlurSize.forFrame(7680, 4320));
+    }
+
+    @Test
+    void extremeResizeNeverUpscalesTheOtherAxisOrAllocatesZeroDimensions() {
+        assertEquals(new ScreenBlur.BlurSize(1, 540), ScreenBlur.BlurSize.forFrame(1, 2160));
+        assertEquals(new ScreenBlur.BlurSize(540, 1), ScreenBlur.BlurSize.forFrame(2160, 1));
+        assertEquals(new ScreenBlur.BlurSize(360, 640), ScreenBlur.BlurSize.forFrame(2160, 3840));
+        for (int w : new int[]{0, 1, 3, 512, 2560, 8192, Integer.MAX_VALUE}) {
+            for (int h : new int[]{0, 1, 3, 512, 2560, 8192, Integer.MAX_VALUE}) {
+                var size = ScreenBlur.BlurSize.forFrame(w, h);
+                assertTrue(size.width() >= 1 && size.width() <= Math.min(640, Math.max(w, 1)));
+                assertTrue(size.height() >= 1 && size.height() <= Math.min(640, Math.max(h, 1)));
+            }
+        }
+    }
+
+    @Test
     void fadeInRampsSmoothlyWithCubicEaseOutAndReachesOne() {
         ScreenBlur.FadeController controller = new ScreenBlur.FadeController();
         assertFalse(controller.isActive());

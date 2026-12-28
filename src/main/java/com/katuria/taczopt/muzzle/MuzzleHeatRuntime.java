@@ -2,15 +2,17 @@ package com.katuria.taczopt.muzzle;
 
 import com.katuria.taczopt.recoil.RecoilWeaponKind;
 import com.tacz.guns.api.TimelessAPI;
-import com.tacz.guns.api.event.common.GunFireEvent;
 import com.tacz.guns.api.item.IGun;
 import com.tacz.guns.api.item.attachment.AttachmentType;
 import com.tacz.guns.client.resource.index.ClientGunIndex;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
@@ -18,7 +20,8 @@ import net.minecraftforge.client.event.RegisterClientReloadListenersEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.entity.EntityLeaveLevelEvent;
 import net.minecraftforge.event.level.LevelEvent;
-import net.minecraftforge.eventbus.api.EventPriority;
+
+import java.util.Objects;
 
 /**
  * Strictly client-side runtime for muzzle heat tracking, shot event ingestion, gun instance
@@ -37,6 +40,8 @@ public final class MuzzleHeatRuntime {
     };
 
     private static final MuzzleHeatTracker TRACKER = new MuzzleHeatTracker();
+    // A slot can be reused for a different copy of the same model. Retain only fired slots.
+    private static final Long2ObjectLinkedOpenHashMap<Binding> SLOTS = new Long2ObjectLinkedOpenHashMap<>();
     private static boolean eventsRegistered = false;
 
     private MuzzleHeatRuntime() {
@@ -50,7 +55,6 @@ public final class MuzzleHeatRuntime {
             return;
         }
         eventsRegistered = true;
-        MinecraftForge.EVENT_BUS.addListener(EventPriority.LOWEST, false, MuzzleHeatRuntime::onGunFire);
         MinecraftForge.EVENT_BUS.addListener(MuzzleHeatRuntime::onLevelUnload);
         MinecraftForge.EVENT_BUS.addListener(MuzzleHeatRuntime::onClientLogout);
         MinecraftForge.EVENT_BUS.addListener(MuzzleHeatRuntime::onEntityLeaveLevel);
@@ -61,18 +65,17 @@ public final class MuzzleHeatRuntime {
      * on {@link RegisterClientReloadListenersEvent}.
      */
     public static void onRegisterReloadListeners(RegisterClientReloadListenersEvent event) {
-        event.registerReloadListener((ResourceManagerReloadListener) resourceManager -> {
-            clearAll();
-            MuzzleGlowRenderer.onResourceReload();
-        });
+        event.registerReloadListener((ResourceManagerReloadListener) resourceManager -> clearAll());
     }
 
     public static void clearHeatState() {
         TRACKER.clear();
+        SLOTS.clear();
     }
 
     public static void clearAll() {
-        TRACKER.clear();
+        clearHeatState();
+        MuzzleGlowRenderer.onResourceReload();
         MuzzlePartLocator.clearCaches();
     }
 
@@ -88,108 +91,136 @@ public final class MuzzleHeatRuntime {
 
     private static void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
         if (event.getLevel().isClientSide() && event.getEntity() != null) {
-            TRACKER.removeEntity(event.getEntity().getId());
+            if (!(event.getEntity() instanceof LivingEntity) || SLOTS.isEmpty()) return;
+            int id = event.getEntity().getId();
+            TRACKER.removeEntity(id);
+            SLOTS.values().removeIf(binding -> binding.key.entityId() == id);
         }
     }
 
-    private static void onGunFire(GunFireEvent event) {
-        if (!MuzzleHeatConfig.enabled) {
-            return;
+    /** Called on the client thread only, after TaCZ has accepted the shot. */
+    public static void onClientShot(Minecraft mc, LivingEntity shooter, ItemStack eventStack,
+                                    long nowNanos, Object confirmation) {
+        if (!MuzzleHeatConfig.enabled || MuzzleHeatConfig.brightness <= 0) return;
+        ItemStack hand = shooter.getMainHandItem();
+        if (hand.getItem() != eventStack.getItem() || !(hand.getItem() instanceof IGun gun)) return;
+        int slot = slot(shooter);
+        long address = address(shooter.getId(), slot);
+        Binding binding = current(address, hand, mc);
+        if (eventStack != hand) {
+            if (shooter == mc.player) {
+                // A scheduled burst retains its starting stack across server ammo updates.
+                // A packet copy or a delayed shot for another selected gun must not heat this one.
+                if (binding == null || binding.firedStack != eventStack) return;
+            } else if (!sameModel(eventStack.getTag(), hand.getTag())) return;
         }
-        if (!event.getLogicalSide().isClient()) {
-            return;
-        }
-        LivingEntity shooter = event.getShooter();
-        ItemStack eventStack = event.getGunItemStack();
-        if (shooter == null || eventStack == null || eventStack.isEmpty()) {
-            return;
-        }
-        long nowNanos = System.nanoTime();
-        Minecraft mc = Minecraft.getInstance();
-        if (mc == null) {
-            return;
-        }
-        // TaCZ LocalPlayerShoot dispatches shots from SCHEDULED_EXECUTOR_SERVICE (off-thread).
-        // Always hop onto the client game thread before reading entity/inventory/ItemStack state.
-        mc.execute(() -> handleClientFireOnMainThread(mc, shooter, eventStack, nowNanos));
-    }
-
-    private static void handleClientFireOnMainThread(
-            Minecraft mc,
-            LivingEntity shooter,
-            ItemStack eventStack,
-            long nowNanos
-    ) {
-        if (!MuzzleHeatConfig.enabled || mc.level == null) {
-            return;
-        }
-        if (!shooter.isAlive() || shooter.level() != mc.level) {
-            return;
-        }
-        // Prefer the shooter's live main-hand ItemStack when it matches the fired gun so slot/NBT
-        // identity stays aligned with what renders in 1P and 3P.
-        ItemStack effectiveStack = resolveLiveGunStack(shooter, eventStack);
-        IGun iGun = IGun.getIGunOrNull(effectiveStack);
-        if (iGun == null) {
-            return;
-        }
-        ResourceLocation gunId = iGun.getGunId(effectiveStack);
-        if (gunId == null) {
-            return;
-        }
-
-        RecoilWeaponKind kind = classifyWeapon(gunId);
+        ResourceLocation id = gun.getGunId(hand);
+        if (id == null) return;
+        ClientGunIndex index = TimelessAPI.getClientGunIndex(id).orElse(null);
+        RecoilWeaponKind kind = RecoilWeaponKind.classify(index == null ? null : index.getType(), id.getPath());
         MuzzleHeatSettings settings = MuzzleHeatConfig.settings();
-        MuzzleHeatProfile profile = settings.resolveProfile(gunId.toString(), kind);
-        if (profile == null) {
-            return;
-        }
+        MuzzleHeatProfile profile = settings.resolveProfile(id.toString(), kind);
+        if (profile == null) return;
 
-        MuzzleHeatKey key = buildHeatKey(shooter, effectiveStack, iGun, gunId);
-        double nowSec = currentClockSeconds(nowNanos);
-        double effectiveGrace = settings.effectiveGraceSeconds(kind);
-        TRACKER.recordShot(key, profile, effectiveGrace, nowSec, nowNanos);
+        MuzzleHeatKey key = buildHeatKey(shooter, hand, gun, id, slot);
+        if (binding == null || !binding.key.equals(key)) {
+            if (binding != null) TRACKER.remove(binding.key);
+            if (binding == null && SLOTS.size() >= TRACKER.maxEntries()) TRACKER.remove(SLOTS.removeFirst().key);
+            binding = new Binding(key, hand);
+            SLOTS.put(address, binding);
+        }
+        binding.firedStack = eventStack;
+        double grace = settings.effectiveGraceSeconds(kind);
+        var data = index == null ? null : index.getGunData();
+        if (data != null) {
+            var reload = data.getReloadData();
+            double empty = reload == null || reload.getCooldown() == null ? 0 : reload.getCooldown().getEmptyTime();
+            grace = MuzzleHeatSettings.cycleGrace(grace, data.getRoundsPerMinute(gun.getFireMode(hand)),
+                    data.getBoltActionTime(), data.getAmmoAmount(), empty);
+        }
+        TRACKER.recordShot(binding.key, profile, grace, nowNanos * 1e-9, nowNanos, confirmation);
     }
 
-    /**
-     * Queries the current visible glow color for {@code holder}'s rendered {@code gunStack}.
-     * Called strictly on the client render thread.
-     */
+    /** Cold hands do not build keys, resolve six attachments or walk the inventory per render pass. */
     static MuzzleHeatModel.GlowColor queryGlow(LivingEntity holder, ItemStack gunStack) {
-        if (!MuzzleHeatConfig.enabled || holder == null || gunStack == null || gunStack.isEmpty()) {
+        if (!MuzzleHeatConfig.enabled || SLOTS.isEmpty() || holder == null || gunStack == null
+                || gunStack.isEmpty() || MuzzleHeatConfig.brightness <= 0) return MuzzleHeatModel.GlowColor.NONE;
+        long address = address(holder.getId(), slot(holder));
+        ItemStack hand = holder.getMainHandItem();
+        Binding binding = current(address, hand, Minecraft.getInstance());
+        if (binding == null || hand.getItem() != gunStack.getItem()
+                || (hand != gunStack && !sameModel(hand.getTag(), gunStack.getTag()))) {
             return MuzzleHeatModel.GlowColor.NONE;
         }
-        IGun iGun = IGun.getIGunOrNull(gunStack);
-        if (iGun == null) {
-            return MuzzleHeatModel.GlowColor.NONE;
-        }
-        ResourceLocation gunId = iGun.getGunId(gunStack);
-        if (gunId == null) {
-            return MuzzleHeatModel.GlowColor.NONE;
-        }
-        MuzzleHeatKey key = buildHeatKey(holder, gunStack, iGun, gunId);
-        double nowSec = currentClockSeconds(System.nanoTime());
-        return TRACKER.getGlow(key, nowSec, MuzzleHeatConfig.brightness);
+        double t = System.nanoTime() * 1e-9;
+        var glow = TRACKER.getGlow(binding.key, t, MuzzleHeatConfig.brightness);
+        if (!glow.isVisible() && !TRACKER.contains(binding.key)) SLOTS.remove(address);
+        return glow;
     }
 
-    private static ItemStack resolveLiveGunStack(LivingEntity shooter, ItemStack eventStack) {
-        ItemStack mainHand = shooter.getMainHandItem();
-        IGun mainGun = IGun.getIGunOrNull(mainHand);
-        IGun eventGun = IGun.getIGunOrNull(eventStack);
-        if (mainGun != null && eventGun != null) {
-            ResourceLocation mainId = mainGun.getGunId(mainHand);
-            ResourceLocation eventId = eventGun.getGunId(eventStack);
-            if (mainId != null && mainId.equals(eventId)) {
-                return mainHand;
+    private static int slot(LivingEntity holder) {
+        return holder instanceof Player player ? player.getInventory().selected : -1;
+    }
+
+    static long address(int entityId, int slot) {
+        return ((long) entityId << 32) | (slot & 0xffffffffL);
+    }
+
+    private static final class Binding {
+        final MuzzleHeatKey key;
+        final Tag muzzle;
+        final Tag gunId;
+        ItemStack stack;
+        ItemStack firedStack;
+
+        Binding(MuzzleHeatKey key, ItemStack stack) {
+            this.key = key;
+            this.stack = stack;
+            var tag = stack.getTag();
+            gunId = tag == null ? null : tag.get("GunId");
+            muzzle = tag == null || !tag.contains("AttachmentMUZZLE") ? null : tag.get("AttachmentMUZZLE").copy();
+        }
+    }
+
+    private static Binding current(long address, ItemStack hand, Minecraft mc) {
+        Binding b = SLOTS.getAndMoveToLast(address);
+        if (b == null) return null;
+        CompoundTag tag = hand.getTag();
+        if (!Objects.equals(b.gunId, tag == null ? null : tag.get("GunId"))
+                || !Objects.equals(b.muzzle, tag == null ? null : tag.get("AttachmentMUZZLE"))
+                || (hand != b.stack && (hand.getItem() != b.stack.getItem()
+                    || mc.screen instanceof AbstractContainerScreen<?> || !ammoUpdate(b.stack.getTag(), tag)))) {
+            TRACKER.remove(b.key);
+            SLOTS.remove(address);
+            return null;
+        }
+        b.stack = hand;
+        return b;
+    }
+
+    // TaCZ's third-person VBO snapshots and remote event packets may contain copies.
+    static boolean sameModel(CompoundTag a, CompoundTag b) {
+        return a != null && b != null && a.contains("GunId") && Objects.equals(a.get("GunId"), b.get("GunId"))
+                && Objects.equals(a.get("GunDisplayId"), b.get("GunDisplayId"))
+                && Objects.equals(a.get("AttachmentMUZZLE"), b.get("AttachmentMUZZLE"));
+    }
+
+    /** A vanilla slot sync can replace the stack on every shot. Accept only volatile tag changes. */
+    static boolean ammoUpdate(CompoundTag a, CompoundTag b) {
+        return sameModel(a, b) && !a.equals(b) && stableTagsMatch(a, b) && stableTagsMatch(b, a);
+    }
+
+    private static boolean stableTagsMatch(CompoundTag a, CompoundTag b) {
+        for (String name : a.getAllKeys()) {
+            switch (name) {
+                case "GunCurrentAmmoCount", "HasBulletInBarrel", "GunLevelExp", "DummyAmmo",
+                        "HeatAmount", "OverHeated" -> { }
+                default -> {
+                    if (!Objects.equals(a.get(name), b.get(name))) return false;
+                }
             }
         }
-        return eventStack;
-    }
-
-    private static RecoilWeaponKind classifyWeapon(ResourceLocation gunId) {
-        ClientGunIndex index = TimelessAPI.getClientGunIndex(gunId).orElse(null);
-        String rawType = index != null ? index.getType() : null;
-        return RecoilWeaponKind.classify(rawType, gunId.getPath());
+        return true;
     }
 
     /**
@@ -204,12 +235,12 @@ public final class MuzzleHeatRuntime {
             LivingEntity holder,
             ItemStack stack,
             IGun iGun,
-            ResourceLocation gunId
+            ResourceLocation gunId,
+            int slot
     ) {
         StringBuilder sb = new StringBuilder(96);
         sb.append(gunId);
 
-        int slot = resolveStableSlot(holder, stack);
         sb.append("|s=").append(slot);
 
         ResourceLocation displayId = iGun.getGunDisplayId(stack);
@@ -229,41 +260,5 @@ public final class MuzzleHeatRuntime {
         }
 
         return new MuzzleHeatKey(holder.getId(), sb.toString());
-    }
-
-    private static int resolveStableSlot(LivingEntity holder, ItemStack stack) {
-        if (!(holder instanceof Player player)) {
-            return -1;
-        }
-        Inventory inv = player.getInventory();
-        if (inv == null) {
-            return -1;
-        }
-        int selected = inv.selected;
-        if (selected >= 0 && selected < inv.items.size()) {
-            ItemStack selectedStack = inv.items.get(selected);
-            if (selectedStack == stack) {
-                return selected;
-            }
-        }
-        // Scan inventory by reference identity for non-selected renders
-        for (int i = 0; i < inv.items.size(); i++) {
-            if (inv.items.get(i) == stack) {
-                return i;
-            }
-        }
-        // Fallback for local player when event stack was cloned or synced
-        Minecraft mc = Minecraft.getInstance();
-        if (mc != null && player == mc.player && selected >= 0 && selected < inv.items.size()) {
-            ItemStack main = player.getMainHandItem();
-            if (!main.isEmpty() && main.getItem() == stack.getItem()) {
-                return selected;
-            }
-        }
-        return -1;
-    }
-
-    private static double currentClockSeconds(long nowNanos) {
-        return nowNanos * 1.0e-9;
     }
 }

@@ -17,6 +17,7 @@ import net.minecraft.util.Mth;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.level.LevelEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 import org.joml.Matrix3f;
@@ -87,6 +88,9 @@ public final class LegMovementController {
             AbstractClientPlayer player = players.get(i);
             LegMovementKinematics.PlayerLegState state = getOrCreateState(player);
             state.recordTickPosition(player.getX(), player.getZ());
+            // Capture the player's real heading before inventory previews and BodyTurn.begin
+            // can temporarily rotate the model towards a camera or independent head yaw.
+            state.recordTickBodyYaw(player.yBodyRot);
         }
 
         if (!STATES.isEmpty()) {
@@ -104,6 +108,11 @@ public final class LegMovementController {
     @SubscribeEvent
     public static void onClientLogout(ClientPlayerNetworkEvent.LoggingOut event) {
         clear();
+    }
+
+    @SubscribeEvent
+    public static void onLevelUnload(LevelEvent.Unload event) {
+        if (event.getLevel().isClientSide()) clear();
     }
 
     public static void clear() {
@@ -173,6 +182,7 @@ public final class LegMovementController {
                     SCRATCH_CONTEXT,
                     SCRATCH_TUNING,
                     renderBodyYaw,
+                    state.turnBodyYaw(partialTick),
                     dtSeconds
             );
             legWeight = (float) state.activeWeight();

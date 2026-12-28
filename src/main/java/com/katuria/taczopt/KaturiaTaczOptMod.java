@@ -6,8 +6,7 @@ import com.katuria.taczopt.animation.door.DoorInteractionController;
 import com.katuria.taczopt.animation.door.DoorInteractionNetwork;
 import com.katuria.taczopt.client.KteoClientInit;
 import com.mojang.logging.LogUtils;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.fml.DistExecutor;
+import net.minecraftforge.fml.loading.FMLEnvironment;
 import net.minecraftforge.fml.IExtensionPoint;
 import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
@@ -59,8 +58,11 @@ public final class KaturiaTaczOptMod {
         );
         FMLJavaModLoadingContext.get().getModEventBus().addListener(DoorInteractionController::onConfigLoadOrReload);
 
-        // Strictly isolate client-only config & GUI screen registration from dedicated servers
-        DistExecutor.safeRunWhenOn(Dist.CLIENT, () -> KteoClientInit::initClient);
+        // Forge validates safeRunWhenOn method references even on a dev server. Check the
+        // physical side first so verification never resolves KteoClientInit's Screen types.
+        if (FMLEnvironment.dist.isClient()) {
+            KteoClientInit.initClient();
+        }
 
         PeekNetworking.register();
         DoorInteractionNetwork.register();

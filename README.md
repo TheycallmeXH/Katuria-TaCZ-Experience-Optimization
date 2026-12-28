@@ -12,11 +12,13 @@
 <p align="center">
   <a href="https://files.minecraftforge.net/"><img src="https://img.shields.io/badge/Minecraft-1.20.1%20Forge-4caf50.svg" alt="Minecraft 1.20.1 Forge" /></a>
   <a href="https://www.curseforge.com/minecraft/mc-mods/timeless-and-classics-zero"><img src="https://img.shields.io/badge/TaCZ-1.1.4%2B%20%2F%201.2.0-f57c00.svg" alt="TaCZ 1.1.4+ / 1.2.0" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Release-v1.0.0-00acc1.svg" alt="Release v1.0.0" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Release-v1.0.14-00acc1.svg" alt="Release v1.0.14" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0%20(Code)%20%7C%20CC%20BY--NC--SA%204.0%20(Assets)-1976d2.svg" alt="License: GPL-3.0 (Code) | CC BY-NC-SA 4.0 (Assets)" /></a>
 </p>
 
 ---
+
+[1.0.14 配置、实测和复测清单](VALIDATION-1.0.14.md)
 
 ## 目录 / Table of Contents
 - [核心功能模块 / Core Modules](#核心功能模块--core-modules)
@@ -62,15 +64,18 @@
 > 整合优化自 / Integrated & Optimized from **TaCZ FPS Recoil Curves (`fpscurve` 1.1.0)**
 
 - **枪械重量**：按 TaCZ 主手枪的含配件总重计算，以 3.5 为基准，未定义基础重量时按基准处理。`peek_server.toml` 的 `peekWeightStrength` 控制探出和换向耗时，不影响松键回正；`recoil_curves.toml` 的 `[arm_fatigue]` 下 `weightStrength` 控制开镜连射消耗。两项独立设置，范围 0～2，0 关闭、1 默认。旧服未同步枪重规则时探头保持原速。
-- **手臂耐力与开镜抖动**：`后坐力曲线 → 手臂耐力与开镜抖动`（`recoil_curves.toml` 的 `[arm_fatigue]`）。基准重量站姿开镜连续射击 3 秒达到上限，蹲姿消耗速度与镜头强度各为 75%。停火 0.4 秒后开始恢复，从力竭到回满需 4 秒。仅影响镜头；可独立关闭。安装 HandyCam 时跟随其总开关、视角开关、总强度与缩放补偿。
+- **手臂耐力与开镜抖动**：`视角与模组联动 → HandyCam 联动`（`recoil_curves.toml` 的 `[arm_fatigue]`）。基准重量站姿开镜连续射击 3 秒达到上限，蹲姿只将累积速度降至 75%。停火 0.4 秒后开始恢复，从力竭到回满需 4 秒。仅影响镜头；可独立关闭。安装 HandyCam 时跟随其总开关、视角开关、总强度与缩放补偿。
 - **高刷新率亚帧级纳秒求值器 / High-Refresh-Rate Sub-Frame Evaluator**：使用纳秒级时钟替代 TaCZ 原生整数毫秒采样，消除 `120Hz–360Hz+` 高刷屏下的 `1ms` 阶梯抖动；在帧卡顿（Lag Spike）时完整结算末端节点增量，杜绝回正残差与 `NaN/Inf` 异常。
 - **多维度曲线塑形 / Multi-Dimensional Spline Shaping**：完整保留并强化按 **8 大枪械类别**（`RIFLE`、`SMG`、`MG`、`PISTOL`、`SHOTGUN`、`DMR` 含 `sr25`/`sr25pc`/`svd`、`SNIPER`、`RPG`）、**3 种射击模式**（`SEMI`、`BURST`、`AUTO`）与 **连射节奏** 调整俯仰/偏航样条曲线的能力。
 - **5 套曲线预设与精细滑块 / 5 Presets & Fine Controls**：内置 `CLASSIC_FPS`（100% 忠实还原 `fpscurve 1.1.0` 手感）、`TACTICAL_CRISP`、`COMPETITIVE_TIGHT`、`MILSIM_HEAVY`、`CUSTOM`，提供平滑步进开镜/腰射倍率、起跳锐度、回正顺滑度与连射重置系数调节。
 - **独立版自动退让 / Standalone Auto-Yield**：检测到玩家仍安装了独立 `fpscurve` 模组时，Mixin 插件与运行时自动退让并在配置界面提示，杜绝双重叠加。
 
+- **枪口发热**：成功射击使可识别的枪口或消音器逐渐发红，停火后冷却。可在后坐力曲线页或 `muzzle_heat.toml` 调整。
+
 ### 5. 战术动作与交互（重写优化版）· Rewritten Tactical Animations
 > 灵感源自 / Inspired by **Locknar's Tacz-Animation-Additions**，针对 TaCZ 1.2.0 与现代动作生态彻底重写
 
+- **原地转向**：站姿和蹲姿根据身体转角交替迈步，默认 30° 触发，蹲姿抬脚更低。
 - **陆地趴姿**：持枪爬行使用贴地交替腿部动作，跟随躯干髋部，静止时收稳。TaCZ 趴下可用且与 ParCool 3 或 TaczAdvanced 同键时，持枪优先使用 TaCZ；分开绑定可保留单独控制。游泳与跑酷特技不套用爬行动作。
 - **八向战术腿部移动 / 8-Way Tactical Legs**：支持前/后/左右侧移/四斜向循环步态与持枪戒备站姿；帧率无关指数阻尼 + 连续 45° 扇区平滑混合（急停与 A/D 变向零跳帧、零每帧堆分配），对齐 `tacz_first_to_third` 的 `yBodyRot`，并兼容 `FirstBody`、下蹲与疾跑步幅缩放。
 - **战术跑步急停与刚体前倾 / Tactical Running Brake**：疾跑急停触发无缝下肢刹车步态（与八向步态共用管线，无双层打架），并在 `RenderPlayerEvent` 中以整机刚体变换施加细腻第三人称惯性前倾（绝不直接扭曲 `model.body`），确保与 `tacz_first_to_third` 联动时枪械与手臂严丝合缝、绝不飞枪。
@@ -110,7 +115,7 @@
 | **3** | 战术探头手感 | Tactical Peek Feel | 侧身角度与平滑曲线、按键细节、智能掩体自动探头、贴墙防穿模参数 |
 | **4** | 后坐力曲线 | Recoil Curves | 5 套曲线预设、高刷亚帧求值开关、开镜/腰射缩放、8 武器类别 & 3 射击模式增益 |
 | **5** | 战术动作与交互 | Tactical Animations | 八向战术腿部、跑步急停与前倾参数、TaCZ 一/三人称开门手部动作 |
-| **6** | 视角与模组联动 | Camera & Mod Synergy | Shoulder Surfing Reloaded、CrosshairBobbingMod、TaCZ Tweaks、gd656killicon |
+| **6** | 视角与模组联动 | Camera & Mod Synergy | HandyCam 与开镜疲劳、Shoulder Surfing Reloaded、CrosshairBobbingMod、TaCZ Tweaks、gd656killicon |
 | **7** | 多人与服务端规则 | Multiplayer & Server | 探头权限与卧倒/游泳限制、架枪稳枪、ParCool 行为、三段碰撞箱、开门同步开关 |
 
 ### 统一配置目录与旧版自动无损迁移 / Unified Config Folder & Auto-Migration

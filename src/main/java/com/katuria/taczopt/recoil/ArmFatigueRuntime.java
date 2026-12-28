@@ -1,7 +1,6 @@
 package com.katuria.taczopt.recoil;
 
 import com.katuria.taczopt.GunWeight;
-import com.tacz.guns.api.event.common.GunFireEvent;
 import com.tacz.guns.api.item.IGun;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
@@ -18,7 +17,6 @@ final class ArmFatigueRuntime {
     private ArmFatigueRuntime() {}
 
     static void register() {
-        MinecraftForge.EVENT_BUS.addListener(EventPriority.LOWEST, false, ArmFatigueRuntime::onFire);
         MinecraftForge.EVENT_BUS.addListener(EventPriority.LOWEST, false, ArmFatigueRuntime::onCamera);
         MinecraftForge.EVENT_BUS.addListener(ArmFatigueRuntime::onUnload);
     }
@@ -41,27 +39,16 @@ final class ArmFatigueRuntime {
                 && !TaczCompat.isClientCrawling(player);
     }
 
-    private static void onFire(GunFireEvent event) {
-        if (!event.getLogicalSide().isClient() || !(event.getShooter() instanceof LocalPlayer player)) return;
-        Minecraft mc = Minecraft.getInstance();
-        // TaCZ can dispatch burst shots from its scheduler. Keep all player reads on the game thread.
-        mc.execute(() -> {
-            if (!RecoilCurveConfig.fatigueEnabled || RecoilCurveConfig.fatigueStrength <= 0
-                    || player != mc.player || player.level() != mc.level) {
-                return;
-            }
-            float partial = mc.getFrameTime();
-            if (aiming(mc, player, partial)) {
-                float gunWeight = RecoilCurveConfig.fatigueWeightStrength > 0 ? GunWeight.equipped(player) : 3.5F;
-                double effort = ArmFatigue.effectiveEffort(
-                        player.isCrouching(),
-                        RecoilCurveConfig.crouchEffort,
-                        gunWeight,
-                        RecoilCurveConfig.fatigueWeightStrength);
-                ARMS.fire((player.tickCount + (double) partial) / 20.0, RecoilCurveConfig.fatigueBuildSeconds,
-                        RecoilCurveConfig.fatigueRecoverySeconds, effort);
-            }
-        });
+    static void onFire(Minecraft mc, LocalPlayer player) {
+        if (!RecoilCurveConfig.fatigueEnabled || RecoilCurveConfig.fatigueStrength <= 0) return;
+        float partial = mc.getFrameTime();
+        if (aiming(mc, player, partial)) {
+            float weight = RecoilCurveConfig.fatigueWeightStrength > 0 ? GunWeight.equipped(player) : 3.5F;
+            double effort = ArmFatigue.effectiveEffort(player.isCrouching(), RecoilCurveConfig.crouchEffort,
+                    weight, RecoilCurveConfig.fatigueWeightStrength);
+            ARMS.fire((player.tickCount + (double) partial) / 20.0, RecoilCurveConfig.fatigueBuildSeconds,
+                    RecoilCurveConfig.fatigueRecoverySeconds, effort);
+        }
     }
 
     private static void onCamera(ViewportEvent.ComputeCameraAngles event) {

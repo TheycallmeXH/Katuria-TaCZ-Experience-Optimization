@@ -43,7 +43,8 @@ final class ArmFatigue {
     }
 
     void fire(double now, double buildSeconds, double recoverySeconds, double effort) {
-        if (!Double.isFinite(now)) {
+        // No effort must allow recovery, even when the trigger is still held.
+        if (!Double.isFinite(now) || !Double.isFinite(effort) || effort <= 0) {
             return;
         }
         if (now < lastShot) {
@@ -51,9 +52,8 @@ final class ArmFatigue {
         }
         double gap = now - lastShot;
         previousShake = shake(now, recoverySeconds);
-        double safeEffort = Double.isFinite(effort) && effort > 0 ? effort : 0;
         double work = (gap <= BURST_GAP + 1e-6 && Double.isFinite(buildSeconds) && buildSeconds > 0)
-                ? gap * safeEffort / buildSeconds
+                ? gap * effort / buildSeconds
                 : 0;
         load = Math.min(1, fatigue(now, recoverySeconds) + work);
         lastShot = now;

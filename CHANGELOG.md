@@ -2,6 +2,14 @@
 
 All notable changes to **Katuria's TacZ Experience Optimization (KTEO)** are documented in this file.
 
+## [1.0.14] - 2026-12-28
+
+- Consume confirmed TaCZ shots for ADS fatigue and muzzle glow. Preserve burst rounds delivered in a single frame and allow fatigue recovery at zero crouch effort.
+- Reuse heat keys across ammo updates, extend cooling grace for slow actions and avoid drawing nested muzzle geometry twice.
+- Keep stationary turning consistent across frame rates and reset tracking after teleports and world changes.
+- Bound refit blur buffers, preserve depth through resizing and restore third-person view on screen close.
+- Check the physical side before initializing client screens. Keep peek protocol 9.
+
 ## [1.0.13] - 2026-12-28
 
 Bugfix & stability release addressing equipped muzzle attachment glow, ParCool 3.3.1.1 high-fall actions, and post-landing gun/hand lockups.

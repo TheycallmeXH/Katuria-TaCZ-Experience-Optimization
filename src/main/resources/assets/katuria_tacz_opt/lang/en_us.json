@@ -239,7 +239,7 @@
   "config.katuria_tacz_opt.muzzle.brightness": "Glow Brightness Multiplier",
   "config.katuria_tacz_opt.muzzle.brightness.desc": "Scales emissive glow intensity (0.0 = off, 1.0 = default, 2.0 = extra bright).",
   "config.katuria_tacz_opt.muzzle.cooling_grace": "Cooling Grace Window (s)",
-  "config.katuria_tacz_opt.muzzle.cooling_grace.desc": "Delay after the last shot before heat begins cooling down (automatically scaled up for slow-ROF snipers, shotguns, and DMRs).",
+  "config.katuria_tacz_opt.muzzle.cooling_grace.desc": "Base delay after firing. Slow fire rates, bolt actions and mandatory reloads on one- or two-round guns can extend this delay.",
   "config.katuria_tacz_opt.muzzle.gun_overrides": "Per-Gun-ID Heat Overrides",
   "config.katuria_tacz_opt.muzzle.gun_overrides.desc": "Optional entries formatted as \"namespace:path=redStartShots,peakShots,coolDownSeconds\" (e.g. \"tacz:ak47=16,40,10.0\").",
   "config.katuria_tacz_opt.muzzle.red_start_shots": "Red Glow Start (Shots)",

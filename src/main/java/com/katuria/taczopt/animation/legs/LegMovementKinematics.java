@@ -264,6 +264,8 @@ public final class LegMovementKinematics {
         private long lastRenderNanos;
 
         // In-place turn footstep state (driven strictly by body yaw, zero allocations)
+        private double tickBodyYaw = Double.NaN;
+        private double tickBodyYawDelta;
         private boolean bodyYawInitialized;
         private double lastBodyYawDeg;
         private double turnYawAccumulatorDeg;
@@ -298,6 +300,16 @@ public final class LegMovementKinematics {
             return this.entityUuidMost == most && this.entityUuidLeast == least;
         }
 
+        void recordTickBodyYaw(double yaw) {
+            tickBodyYawDelta = Double.isFinite(tickBodyYaw) && Double.isFinite(yaw)
+                    ? turnDelta(yaw - tickBodyYaw) : 0.0;
+            tickBodyYaw = yaw;
+        }
+
+        double turnBodyYaw(double partialTick) {
+            return tickBodyYaw - (1.0 - partialTick) * tickBodyYawDelta;
+        }
+
         /**
          * Captures horizontal displacement once per client tick (20 Hz).
          * Guards against NaN/Infinity and teleports ({@code dist > 1.25} blocks/tick).
@@ -323,6 +335,8 @@ public final class LegMovementKinematics {
 
             double speed = Math.sqrt(dx * dx + dz * dz);
             if (!Double.isFinite(speed) || speed > MAX_VALID_TICK_DISPLACEMENT) {
+                clearTurnStepState(true);
+                this.tickBodyYaw = Double.NaN;
                 this.tickDx = 0.0;
                 this.tickDz = 0.0;
                 this.tickSpeed = 0.0;
@@ -410,6 +424,8 @@ public final class LegMovementKinematics {
                 return 0.0;
             }
             double dt = deltaNanos * 1.0E-9;
+            // Do not play back a turn that occurred while the model was off screen.
+            if (dt > TURN_STEP_DURATION_MAX_SECONDS) clearTurnStepState(true);
             return Math.min(MAX_RENDER_DT_SECONDS, dt);
         }
 
@@ -588,6 +604,14 @@ public final class LegMovementKinematics {
             double renderBodyYawDeg,
             double dtSeconds
     ) {
+        updateRenderFrame(state, ctx, tuning, renderBodyYawDeg, renderBodyYawDeg, dtSeconds);
+    }
+
+    // Movement still projects onto the rendered torso. Only stationary steps use tick-captured yaw.
+    static void updateRenderFrame(
+            PlayerLegState state, ContextFlags ctx, Tuning tuning,
+            double renderBodyYawDeg, double turnBodyYawDeg, double dtSeconds
+    ) {
         double clampedDt = Math.max(0.0, Math.min(MAX_RENDER_DT_SECONDS, dtSeconds));
         if (allowCrawl(ctx, tuning)) {
             updateCrawl(state, tuning, renderBodyYawDeg, clampedDt);
@@ -627,9 +651,10 @@ public final class LegMovementKinematics {
         }
 
         if (!moving) {
-            boolean turnStepAllowed = tuning.enableInPlaceTurnStep && !ctx.braking;
+            boolean turnStepAllowed = tuning.enableInPlaceTurnStep && !ctx.braking
+                    && state.stationaryTicks >= STATIONARY_CONFIRM_TICKS;
             if (turnStepAllowed) {
-                updateInPlaceTurnState(state, tuning, renderBodyYawDeg, clampedDt);
+                updateInPlaceTurnState(state, tuning, turnBodyYawDeg, clampedDt);
             } else {
                 state.clearTurnStepState(true);
             }
@@ -691,8 +716,8 @@ public final class LegMovementKinematics {
         if (state.turnStepActive || state.turnYawAccumulatorDeg != 0.0 || state.smoothedYawRateDegPerSec != 0.0) {
             state.clearTurnStepState(false);
         }
-        if (Double.isFinite(renderBodyYawDeg)) {
-            state.lastBodyYawDeg = renderBodyYawDeg;
+        if (Double.isFinite(turnBodyYawDeg)) {
+            state.lastBodyYawDeg = turnBodyYawDeg;
             state.bodyYawInitialized = true;
         }
 
@@ -767,6 +792,11 @@ public final class LegMovementKinematics {
         blendIntoActivePose(state, alpha, strideAlpha);
     }
 
+    private static double turnDelta(double raw) {
+        double wrapped = LegMotion.wrapDegrees(raw);
+        return wrapped == -180.0 && raw > 0.0 ? 180.0 : wrapped;
+    }
+
     private static void updateInPlaceTurnState(
             PlayerLegState state,
             Tuning tuning,
@@ -774,6 +804,7 @@ public final class LegMovementKinematics {
             double dtSeconds
     ) {
         if (!Double.isFinite(renderBodyYawDeg)) {
+            state.clearTurnStepState(true);
             return;
         }
         if (!state.bodyYawInitialized) {
@@ -782,12 +813,11 @@ public final class LegMovementKinematics {
             return;
         }
 
-        double deltaYaw = LegMotion.wrapDegrees(renderBodyYawDeg - state.lastBodyYawDeg);
-        state.lastBodyYawDeg = renderBodyYawDeg;
-
         if (dtSeconds <= 0.0) {
             return;
         }
+        double deltaYaw = turnDelta(renderBodyYawDeg - state.lastBodyYawDeg);
+        state.lastBodyYawDeg = renderBodyYawDeg;
 
         double threshold = clamp(
                 tuning.turnStepThresholdDeg,
@@ -825,7 +855,9 @@ public final class LegMovementKinematics {
                             : (nextDir < 0);
                     double consume = Math.min(Math.abs(state.turnYawAccumulatorDeg), threshold);
                     state.turnYawAccumulatorDeg -= nextDir * consume;
-                    startTurnStep(state, nextDir, nextLeftFoot);
+                    // Keep the part of this frame already spent on the next step. Dropping
+                    // it at every footfall makes a sustained spin slower on low-FPS clients.
+                    startTurnStep(state, nextDir, nextLeftFoot, state.turnStepProgress - 1.0);
                 } else {
                     state.turnStepActive = false;
                     state.turnStepProgress = 0.0;
@@ -848,14 +880,14 @@ public final class LegMovementKinematics {
                     leftFoot = (dir < 0);
                 }
                 state.turnYawAccumulatorDeg -= dir * threshold;
-                startTurnStep(state, dir, leftFoot);
+                startTurnStep(state, dir, leftFoot, 0.0);
             }
         }
     }
 
-    private static void startTurnStep(PlayerLegState state, int direction, boolean leftFoot) {
+    private static void startTurnStep(PlayerLegState state, int direction, boolean leftFoot, double progress) {
         state.turnStepActive = true;
-        state.turnStepProgress = 0.0;
+        state.turnStepProgress = progress;
         state.turnStepDirection = direction;
         state.turnStepLeftFoot = leftFoot;
         state.lastTurnStepDir = direction;

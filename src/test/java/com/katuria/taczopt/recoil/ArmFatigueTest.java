@@ -205,6 +205,15 @@ class ArmFatigueTest {
     }
 
     @Test
+    void zeroCrouchEffortAllowsRecoveryDuringContinuedFire() {
+        var arms = new ArmFatigue();
+        for (int i = 0; i <= 30; i++) arms.fire(i / 10.0, 3, 4, 1);
+        assertEquals(1, arms.fatigue(3, 4), 1e-8);
+        for (int i = 31; i <= 75; i++) arms.fire(i / 10.0, 3, 4, 0);
+        assertEquals(0, arms.shake(7.5, 4), 1e-9);
+    }
+
+    @Test
     void smoothRecoveryDecaysMonotonicallyToZeroAfterStoppingFire() {
         var arms = new ArmFatigue();
         for (int i = 0; i <= 30; i++) {

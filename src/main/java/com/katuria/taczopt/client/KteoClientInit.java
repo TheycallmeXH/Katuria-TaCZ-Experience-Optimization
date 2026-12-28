@@ -78,6 +78,7 @@ public final class KteoClientInit {
         DoorInteractionClientRuntime.registerClientEvents();
         RecoilCurveRuntime.registerClientEvents();
         MuzzleHeatRuntime.registerClientEvents();
+        ClientShotEvents.register();
         ModLoadingContext.get().registerExtensionPoint(
                 ConfigScreenHandler.ConfigScreenFactory.class,
                 () -> new ConfigScreenHandler.ConfigScreenFactory((mc, parent) -> {
