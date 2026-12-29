@@ -12,6 +12,9 @@ import com.katuria.taczopt.calibration.CalibrationConfig;
 import com.katuria.taczopt.calibration.client.AttachmentCalibrationClient;
 import com.katuria.taczopt.compat.tuck.ThirdPersonGunTuckConfig;
 import com.katuria.taczopt.compat.tuck.ThirdPersonGunTuckRuntime;
+import com.katuria.taczopt.magcheck.MagCheckConfig;
+import com.katuria.taczopt.magcheck.client.MagCheckClientRuntime;
+import com.katuria.taczopt.magcheck.client.MagCheckHudOverlay;
 import com.katuria.taczopt.muzzle.MuzzleHeatConfig;
 import com.katuria.taczopt.muzzle.MuzzleHeatRuntime;
 import com.katuria.taczopt.recoil.RecoilCurveConfig;
@@ -28,6 +31,7 @@ import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.config.ModConfig;
 import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
+import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 import org.mods.gd656peek.Config;
 import org.mods.gd656peek.client.PlayerAnimatorBridge;
 import org.mods.gd656peek.client.config.ClothConfigBridge;
@@ -96,12 +100,20 @@ public final class KteoClientInit {
                 CalibrationConfig.CLIENT_SPEC,
                 KaturiaTaczOptMod.MOD_ID + "/calibration_client.toml"
         );
+        ModLoadingContext.get().registerConfig(
+                ModConfig.Type.CLIENT,
+                MagCheckConfig.SPEC,
+                KaturiaTaczOptMod.MOD_ID + "/mag_check.toml"
+        );
+        FMLJavaModLoadingContext.get().getModEventBus().addListener(MagCheckConfig::onConfigLoadOrReload);
         DoorInteractionClientRuntime.registerClientEvents();
         RecoilCurveRuntime.registerClientEvents();
         MuzzleHeatRuntime.registerClientEvents();
         HoldBreathRuntime.registerClientEvents();
         ThirdPersonGunTuckRuntime.registerClientEvents();
         AttachmentCalibrationClient.registerClientEvents();
+        MagCheckClientRuntime.registerClientEvents();
+        MagCheckHudOverlay.register();
         ClientShotEvents.register();
         ModLoadingContext.get().registerExtensionPoint(
                 ConfigScreenHandler.ConfigScreenFactory.class,
@@ -129,6 +141,7 @@ public final class KteoClientInit {
         static void onRegisterClientReloadListeners(RegisterClientReloadListenersEvent event) {
             MuzzleHeatRuntime.onRegisterReloadListeners(event);
             AttachmentCalibrationClient.onRegisterReloadListeners(event);
+            MagCheckClientRuntime.onRegisterReloadListeners(event);
         }
     }
 }

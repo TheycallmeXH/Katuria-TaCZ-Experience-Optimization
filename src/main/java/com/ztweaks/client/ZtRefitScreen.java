@@ -24,6 +24,7 @@ import com.tacz.guns.client.resource.index.ClientAttachmentIndex;
 import com.tacz.guns.client.resource.pojo.display.LaserConfig;
 import com.tacz.guns.client.sound.SoundPlayManager;
 import com.tacz.guns.network.NetworkHandler;
+import com.tacz.guns.network.message.ClientMessageLaserColor;
 import com.tacz.guns.network.message.ClientMessageRefitGun;
 import com.tacz.guns.network.message.ClientMessageUnloadAttachment;
 import com.tacz.guns.resource.CommonAssetsManager;
@@ -36,6 +37,7 @@ import com.tacz.guns.resource.pojo.data.gun.Bolt;
 import com.tacz.guns.resource.pojo.data.gun.GunData;
 import com.tacz.guns.sound.SoundManager;
 import com.ztweaks.config.ZtConfig;
+import com.ztweaks.preset.GunBuildCode;
 import com.ztweaks.preset.PresetStore;
 import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
@@ -332,6 +334,17 @@ public class ZtRefitScreen extends GunRefitScreen {
     @Nullable
     private String lastPresetName = null;
 
+    // ---- 改枪码导入与预览浮层状态
+    private boolean buildCodeModalOpen = false;
+    @Nullable
+    private EditBox buildCodeInputBox = null;
+    private String buildCodeInput = "";
+    @Nullable
+    private GunBuildCode.DecodeResult buildCodePreview = null;
+    @Nullable
+    private PresetPlan buildCodePlan = null;
+    private final List<BuildCodeSlotRow> buildCodeRows = new ArrayList<>();
+
     // ---- 双击判定
     private long lastRowClickTime = 0L;
     private int lastRowClickIndex = -1;
@@ -404,6 +417,10 @@ public class ZtRefitScreen extends GunRefitScreen {
         if (presetMenuOpen) {
             reloadPresets();
             mountPresetNameBox();
+        }
+        if (buildCodeModalOpen) {
+            mountBuildCodeInputBox();
+            refreshBuildCodePreview();
         }
     }
 
@@ -565,6 +582,14 @@ public class ZtRefitScreen extends GunRefitScreen {
             this.presetNameBox.setWidth(Math.max(8, nameRect.w() - 8));
             this.presetNameBox.setTextColor(TEXT);
             this.presetNameBox.setTextColorUneditable(TEXT_MUTED);
+        }
+        if (this.buildCodeInputBox != null) {
+            Rect codeRect = buildCodeInputRect();
+            this.buildCodeInputBox.setX(codeRect.x() + 4);
+            this.buildCodeInputBox.setY(codeRect.y() + 2);
+            this.buildCodeInputBox.setWidth(Math.max(8, codeRect.w() - 8));
+            this.buildCodeInputBox.setTextColor(TEXT);
+            this.buildCodeInputBox.setTextColorUneditable(TEXT_MUTED);
         }
         if (this.laserSliders != null) {
             removeWidget(this.laserSliders.getHueSlider());
@@ -1439,12 +1464,15 @@ public class ZtRefitScreen extends GunRefitScreen {
             GunPropertyDiagrams.draw(graphics, this.font, 11, 40);
         }
 
-        // 9. 顶层控制按钮与浮层（调试 HUD / 弹条 / 预设管理器 / 设置入口 / 确认框）
+        // 9. 顶层控制按钮与浮层（调试 HUD / 弹条 / 预设管理器 / 改枪码快捷条 / 设置入口 / 确认框）
         drawOverlay(graphics);
         drawPresetButton(graphics, mouseX, mouseY);
         drawSettingsButton(graphics, mouseX, mouseY);
+        drawTopBuildCodeButtons(graphics, mouseX, mouseY);
         hoveredPresetIndex = -1;
-        if (presetMenuOpen) {
+        if (buildCodeModalOpen) {
+            drawBuildCodeModal(graphics, mouseX, mouseY, partialTick);
+        } else if (presetMenuOpen) {
             drawPresetManager(graphics, mouseX, mouseY, partialTick);
         } else if (pendingPlan != null || pendingImport != null) {
             drawPresetConfirm(graphics, mouseX, mouseY);
@@ -1501,7 +1529,15 @@ public class ZtRefitScreen extends GunRefitScreen {
             this.presetNameBox.setX(nr.x() + 4);
             this.presetNameBox.setY(nr.y() + 2);
             this.presetNameBox.setWidth(Math.max(8, nr.w() - 8));
-            this.presetNameBox.visible = presetMenuOpen && pendingPlan == null && pendingImport == null;
+            this.presetNameBox.visible = presetMenuOpen && !buildCodeModalOpen
+                    && pendingPlan == null && pendingImport == null;
+        }
+        if (this.buildCodeInputBox != null) {
+            Rect cr = buildCodeInputRect();
+            this.buildCodeInputBox.setX(cr.x() + 4);
+            this.buildCodeInputBox.setY(cr.y() + 2);
+            this.buildCodeInputBox.setWidth(Math.max(8, cr.w() - 8));
+            this.buildCodeInputBox.visible = buildCodeModalOpen;
         }
     }
 
@@ -1573,8 +1609,8 @@ public class ZtRefitScreen extends GunRefitScreen {
     /** 顶部居中塔科夫式标题：9×9 齿轮准星徽记 + 精炼主标 + 武器名/弹头口径/槽位点阵副标。 */
     private void drawModdingTitle(GuiGraphics graphics) {
         String title = I18n.get("gui.z_tweaks.refit.modding_title");
-        Rect leftBtn = settingsRect();
-        int leftBound = leftBtn.x() + leftBtn.w() + 10;
+        Rect leftBtn = topImportCodeRect();
+        int leftBound = leftBtn.x() + leftBtn.w() + 8;
         int rightBound = this.width - layout().pad() - 4;
         if (!popup.isEmpty() && popupUntil > System.currentTimeMillis()) {
             rightBound = Math.min(rightBound, this.width - (this.font.width(popup) + 22));
@@ -2915,6 +2951,12 @@ public class ZtRefitScreen extends GunRefitScreen {
             calibrationPanel.pushLivePreview();
             return;
         }
+        if (buildCodeModalOpen && buildCodePreview != null && buildCodePreview.isSuccess()
+                && buildCodePreview.build() != null) {
+            PresetStore.Preset previewPreset = buildCodePreview.build().toPreset();
+            VirtualAssembly.setPresetPreview(previewPreset.name, previewPreset.attachments, previewPreset.calibration);
+            return;
+        }
         if (presetMenuOpen && hoveredPresetIndex >= 0 && hoveredPresetIndex < presetViews.size()) {
             PresetStore.Preset hovered = presetViews.get(hoveredPresetIndex).preset();
             VirtualAssembly.setPresetPreview(hovered.name, hovered.attachments, hovered.calibration);
@@ -3164,6 +3206,95 @@ public class ZtRefitScreen extends GunRefitScreen {
         }
     }
 
+    private Rect topCopyCodeRect() {
+        Rect gear = settingsRect();
+        String label = I18n.get(layout().compact()
+                ? "gui.z_tweaks.refit.buildcode.copy_short"
+                : "gui.z_tweaks.refit.buildcode.copy_button");
+        int w = Math.max(30, Math.round(this.font.width(label) * 0.76f) + 16);
+        return new Rect(gear.x() + gear.w() + 3, gear.y(), w, gear.h());
+    }
+
+    private Rect topImportCodeRect() {
+        Rect copy = topCopyCodeRect();
+        String label = I18n.get(layout().compact()
+                ? "gui.z_tweaks.refit.buildcode.import_short"
+                : "gui.z_tweaks.refit.buildcode.import_button");
+        int w = Math.max(32, Math.round(this.font.width(label) * 0.76f) + 16);
+        return new Rect(copy.x() + copy.w() + 3, copy.y(), w, copy.h());
+    }
+
+    private void drawTopBuildCodeButtons(GuiGraphics graphics, int mouseX, int mouseY) {
+        Rect copyR = topCopyCodeRect();
+        boolean copyHover = !dragging && copyR.contains(mouseX, mouseY);
+        if (blurActive()) {
+            blurBackdrop(graphics, copyR.x(), copyR.y(), copyR.w(), copyR.h());
+        }
+        roundedFill(graphics, copyR.x(), copyR.y(), copyR.w(), copyR.h(),
+                copyHover ? ZtTheme.withAlpha(ACCENT, 0x2E) : ZtTheme.withAlpha(PANEL_BOTTOM, blurActive() ? 0x9C : 0xCC));
+        roundedBorder(graphics, copyR.x(), copyR.y(), copyR.w(), copyR.h(),
+                copyHover ? ACCENT : HAIRLINE);
+        drawIconCopyCode(graphics, copyR.x() + 4, copyR.y() + 3, copyHover ? ACCENT : TEXT_DIM);
+        String copyLabel = I18n.get(layout().compact()
+                ? "gui.z_tweaks.refit.buildcode.copy_short"
+                : "gui.z_tweaks.refit.buildcode.copy_button");
+        float sc = 0.76f;
+        PoseStack pose = graphics.pose();
+        pose.pushPose();
+        pose.translate(copyR.x() + 13f, copyR.y() + 3f, 0);
+        pose.scale(sc, sc, 1f);
+        graphics.drawString(this.font, copyLabel, 0, 0, copyHover ? TEXT : TEXT_DIM, false);
+        pose.popPose();
+        if (copyHover) {
+            tooltip(Component.literal(I18n.get("gui.z_tweaks.refit.buildcode.copy_tooltip")), mouseX, mouseY);
+        }
+
+        Rect impR = topImportCodeRect();
+        boolean impHover = !dragging && impR.contains(mouseX, mouseY);
+        boolean impActive = impHover || buildCodeModalOpen;
+        if (blurActive()) {
+            blurBackdrop(graphics, impR.x(), impR.y(), impR.w(), impR.h());
+        }
+        roundedFill(graphics, impR.x(), impR.y(), impR.w(), impR.h(),
+                impActive ? ZtTheme.withAlpha(ACCENT, 0x2E) : ZtTheme.withAlpha(PANEL_BOTTOM, blurActive() ? 0x9C : 0xCC));
+        roundedBorder(graphics, impR.x(), impR.y(), impR.w(), impR.h(),
+                impActive ? ACCENT : HAIRLINE);
+        drawIconImportCode(graphics, impR.x() + 4, impR.y() + 3, impActive ? ACCENT : TEXT_DIM);
+        String impLabel = I18n.get(layout().compact()
+                ? "gui.z_tweaks.refit.buildcode.import_short"
+                : "gui.z_tweaks.refit.buildcode.import_button");
+        pose.pushPose();
+        pose.translate(impR.x() + 13f, impR.y() + 3f, 0);
+        pose.scale(sc, sc, 1f);
+        graphics.drawString(this.font, impLabel, 0, 0, impActive ? TEXT : TEXT_DIM, false);
+        pose.popPose();
+        if (impHover) {
+            tooltip(Component.literal(I18n.get("gui.z_tweaks.refit.buildcode.import_tooltip")), mouseX, mouseY);
+        }
+    }
+
+    /** 6×6 像素级复制改枪码微图标。 */
+    private static void drawIconCopyCode(GuiGraphics g, int x, int y, int color) {
+        int dim = ZtTheme.withAlpha(color, 0x99);
+        g.fill(x + 2, y, x + 6, y + 1, color);
+        g.fill(x + 5, y, x + 6, y + 4, color);
+        g.fill(x, y + 2, x + 4, y + 3, color);
+        g.fill(x, y + 5, x + 4, y + 6, color);
+        g.fill(x, y + 2, x + 1, y + 6, color);
+        g.fill(x + 3, y + 2, x + 4, y + 6, color);
+        g.fill(x + 2, y + 1, x + 3, y + 2, dim);
+    }
+
+    /** 6×6 像素级导入改枪码微图标（向下箭头进托盘）。 */
+    private static void drawIconImportCode(GuiGraphics g, int x, int y, int color) {
+        g.fill(x + 2, y, x + 4, y + 3, color);
+        g.fill(x + 1, y + 2, x + 5, y + 3, color);
+        g.fill(x + 2, y + 3, x + 4, y + 4, color);
+        g.fill(x, y + 5, x + 6, y + 6, color);
+        g.fill(x, y + 4, x + 1, y + 6, color);
+        g.fill(x + 5, y + 4, x + 6, y + 6, color);
+    }
+
     // ---------------------------------------------------------------- 塔科夫可视化预设管理器
 
     private static final int PRESET_ROW_H = 28;
@@ -3215,8 +3346,15 @@ public class ZtRefitScreen extends GunRefitScreen {
         Rect panel = presetManagerRect();
         int y = panel.y() + panel.h() - PRESET_FOOTER_H + 2;
         String label = I18n.get("gui.z_tweaks.refit.preset.strip_all");
-        int w = Math.min(92, this.font.width(label) + 10);
+        int w = Math.min(72, this.font.width(label) + 10);
         return new Rect(panel.x() + 5, y, w, 13);
+    }
+
+    private Rect presetCopyCurrentRect() {
+        Rect strip = presetStripAllRect();
+        String label = I18n.get("gui.z_tweaks.refit.buildcode.copy_button");
+        int w = Math.min(78, Math.max(46, Math.round(this.font.width(label) * 0.80f) + 10));
+        return new Rect(strip.x() + strip.w() + 4, strip.y(), w, 13);
     }
 
     private int presetListMaxScroll() {
@@ -3472,22 +3610,408 @@ public class ZtRefitScreen extends GunRefitScreen {
             pose.popPose();
         }
 
-        // 5. 底部工具条：一键卸全装 + 3D 悬停预览提示
+        // 5. 底部工具条：一键卸全装 + 一键复制当前改枪码 + 3D 悬停预览提示
         int footTop = panel.y() + panel.h() - PRESET_FOOTER_H;
         graphics.fill(panel.x() + 4, footTop, panel.x() + panel.w() - 4, footTop + 1, HAIRLINE);
         Rect stripR = presetStripAllRect();
         boolean stripHover = !dragging && stripR.contains(mouseX, mouseY);
         button(graphics, this.font, stripR, I18n.get("gui.z_tweaks.refit.preset.strip_all"),
                 stripHover, false, headerInstalledCount > 0);
-        String hint = I18n.get("gui.z_tweaks.refit.preset.hint_preview");
-        float hsc = 0.72f;
-        int hw = Math.round(this.font.width(hint) * hsc);
+        Rect copyCurR = presetCopyCurrentRect();
+        boolean copyCurHover = !dragging && copyCurR.contains(mouseX, mouseY);
+        neutralButtonFace(graphics, copyCurR, copyCurHover, true);
+        String copyCurLabel = I18n.get("gui.z_tweaks.refit.buildcode.copy_button");
+        float csc2 = 0.76f;
+        int cw = Math.round(this.font.width(copyCurLabel) * csc2);
         PoseStack pose = graphics.pose();
         pose.pushPose();
-        pose.translate(panel.x() + panel.w() - 6 - hw, footTop + 5.5f, 0);
-        pose.scale(hsc, hsc, 1f);
-        graphics.drawString(this.font, hint, 0, 0, TEXT_MUTED, false);
+        pose.translate(copyCurR.x() + (copyCurR.w() - cw) * 0.5f, copyCurR.y() + 3.4f, 0);
+        pose.scale(csc2, csc2, 1f);
+        graphics.drawString(this.font, copyCurLabel, 0, 0, copyCurHover ? TEXT : ACCENT_LIGHT, false);
         pose.popPose();
+        if (copyCurHover) {
+            tooltip(Component.literal(I18n.get("gui.z_tweaks.refit.buildcode.copy_tooltip")), mouseX, mouseY);
+        }
+        String hint = I18n.get("gui.z_tweaks.refit.preset.hint_preview");
+        float hsc = 0.70f;
+        int hw = Math.round(this.font.width(hint) * hsc);
+        int hintX = panel.x() + panel.w() - 6 - hw;
+        if (hintX > copyCurR.x() + copyCurR.w() + 4) {
+            pose.pushPose();
+            pose.translate(hintX, footTop + 5.5f, 0);
+            pose.scale(hsc, hsc, 1f);
+            graphics.drawString(this.font, hint, 0, 0, TEXT_MUTED, false);
+            pose.popPose();
+        }
+    }
+
+    // ---------------------------------------------------------------- 改枪码导入与实时预览面板
+
+    private Rect buildCodeModalRect() {
+        int pad = layout().pad();
+        int top = presetRect().y() + presetRect().h() + 3;
+        int w = Math.min(290, Math.max(226, this.width - pad * 2));
+        int h = Math.min(224, Math.max(166, this.height - top - pad - 4));
+        return new Rect(pad, top, w, h);
+    }
+
+    private Rect buildCodeCloseRect() {
+        Rect panel = buildCodeModalRect();
+        return new Rect(panel.x() + panel.w() - 14, panel.y() + 2, 11, 10);
+    }
+
+    private Rect buildCodeClearRect() {
+        Rect panel = buildCodeModalRect();
+        int w = 28;
+        return new Rect(panel.x() + panel.w() - 5 - w, panel.y() + PRESET_HEADER_H + 3, w, 13);
+    }
+
+    private Rect buildCodePasteRect() {
+        Rect clr = buildCodeClearRect();
+        int w = 34;
+        return new Rect(clr.x() - 3 - w, clr.y(), w, 13);
+    }
+
+    private Rect buildCodeInputRect() {
+        Rect panel = buildCodeModalRect();
+        Rect paste = buildCodePasteRect();
+        return new Rect(panel.x() + 5, paste.y(), Math.max(48, paste.x() - (panel.x() + 5) - 3), 13);
+    }
+
+    private Rect buildCodeApplyRect(Rect panel) {
+        int h = 15;
+        int y = panel.y() + panel.h() - h - 5;
+        int avail = panel.w() - 16;
+        int w = Math.round(avail * 0.40f);
+        return new Rect(panel.x() + 6, y, w, h);
+    }
+
+    private Rect buildCodeSaveRect(Rect panel) {
+        Rect apply = buildCodeApplyRect(panel);
+        int avail = panel.w() - 16;
+        int w = Math.round(avail * 0.36f);
+        return new Rect(apply.x() + apply.w() + 3, apply.y(), w, apply.h());
+    }
+
+    private Rect buildCodeCancelRect(Rect panel) {
+        Rect save = buildCodeSaveRect(panel);
+        int right = panel.x() + panel.w() - 6;
+        return new Rect(save.x() + save.w() + 3, save.y(), Math.max(30, right - (save.x() + save.w() + 3)), save.h());
+    }
+
+    private boolean canApplyBuildCodeNow() {
+        if (buildCodePreview == null || !buildCodePreview.isSuccess() || buildCodePlan == null) {
+            return false;
+        }
+        LocalPlayer player = getMinecraft().player;
+        if (player == null) {
+            return false;
+        }
+        return player.isCreative() || LiberateBridge.isActive(player) || buildCodePlan.enoughSpace();
+    }
+
+    private void drawBuildCodeModal(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        Rect panel = buildCodeModalRect();
+        popup(graphics, panel.x(), panel.y(), panel.w(), panel.h());
+        graphics.fill(panel.x() + 1, panel.y() + 1, panel.x() + 3, panel.y() + PRESET_HEADER_H - 1, ACCENT);
+
+        // 1. 标题栏
+        Rect closeBtn = buildCodeCloseRect();
+        boolean closeHover = !dragging && closeBtn.contains(mouseX, mouseY);
+        roundedFill(graphics, closeBtn.x(), closeBtn.y(), closeBtn.w(), closeBtn.h(),
+                closeHover ? ZtTheme.withAlpha(BAD, 0x4A) : BADGE_BG);
+        roundedBorder(graphics, closeBtn.x(), closeBtn.y(), closeBtn.w(), closeBtn.h(),
+                closeHover ? BAD : HAIRLINE);
+        drawIconClose(graphics, closeBtn.x() + 3, closeBtn.y() + 2, closeHover ? TEXT : TEXT_DIM);
+
+        int titleRight = closeBtn.x() - 4;
+        if (buildCodePreview != null && buildCodePreview.sourceFormat() != null) {
+            boolean isV1 = buildCodePreview.sourceFormat() == GunBuildCode.SourceFormat.KTEO_V1;
+            String fmtText = I18n.get(isV1
+                    ? "gui.z_tweaks.refit.buildcode.format_v1"
+                    : "gui.z_tweaks.refit.buildcode.format_legacy");
+            int pillColor = isV1 ? ACCENT : EXTERNAL_COLOR;
+            int fw = this.font.width(fmtText) + 6;
+            int fx = closeBtn.x() - 4 - fw;
+            tacticalPill(graphics, this.font, fx, panel.y() + 3, fmtText, pillColor, ZtTheme.withAlpha(pillColor, 0x88));
+            titleRight = fx - 4;
+        }
+
+        drawIconImportCode(graphics, panel.x() + 6, panel.y() + 4, ACCENT);
+        String modalTitle = I18n.get("gui.z_tweaks.refit.buildcode.modal_title");
+        PoseStack pose = graphics.pose();
+        float tsc = 0.78f;
+        pose.pushPose();
+        pose.translate(panel.x() + 16f, panel.y() + 4.2f, 0);
+        pose.scale(tsc, tsc, 1f);
+        graphics.drawString(this.font, truncate(modalTitle, Math.max(30, (int) ((titleRight - (panel.x() + 16)) / tsc))),
+                0, 0, ACCENT_LIGHT, false);
+        pose.popPose();
+        graphics.fill(panel.x() + 4, panel.y() + PRESET_HEADER_H - 1,
+                panel.x() + panel.w() - 4, panel.y() + PRESET_HEADER_H, HAIRLINE);
+
+        // 2. 改枪码输入栏 + [粘贴] + [清空]
+        Rect inputR = buildCodeInputRect();
+        Rect pasteR = buildCodePasteRect();
+        Rect clearR = buildCodeClearRect();
+        if (buildCodeInputBox != null) {
+            inputBoxFrame(graphics, inputR, buildCodeInputBox.isFocused());
+            buildCodeInputBox.render(graphics, mouseX, mouseY, partialTick);
+            if (buildCodeInput.isEmpty() && !buildCodeInputBox.isFocused()) {
+                float psc = 0.74f;
+                pose.pushPose();
+                pose.translate(inputR.x() + 4f, inputR.y() + 3.5f, 0);
+                pose.scale(psc, psc, 1f);
+                graphics.drawString(this.font,
+                        truncate(I18n.get("gui.z_tweaks.refit.buildcode.input_hint"),
+                                Math.max(20, (int) ((inputR.w() - 8) / psc))),
+                        0, 0, TEXT_MUTED, false);
+                pose.popPose();
+            }
+        }
+        boolean pasteHover = !dragging && pasteR.contains(mouseX, mouseY);
+        neutralButtonFace(graphics, pasteR, pasteHover, true);
+        graphics.drawCenteredString(this.font, I18n.get("gui.z_tweaks.refit.buildcode.paste"),
+                pasteR.x() + pasteR.w() / 2, pasteR.y() + 2, pasteHover ? TEXT : ACCENT_LIGHT);
+
+        boolean clearEnabled = !buildCodeInput.isEmpty();
+        boolean clearHover = !dragging && clearEnabled && clearR.contains(mouseX, mouseY);
+        neutralButtonFace(graphics, clearR, clearHover, clearEnabled);
+        graphics.drawCenteredString(this.font, I18n.get("gui.z_tweaks.refit.buildcode.clear"),
+                clearR.x() + clearR.w() / 2, clearR.y() + 2,
+                !clearEnabled ? TEXT_MUTED : (clearHover ? TEXT : TEXT_DIM));
+
+        int bodyTop = inputR.y() + inputR.h() + 4;
+        graphics.fill(panel.x() + 4, bodyTop - 2, panel.x() + panel.w() - 4, bodyTop - 1, HAIRLINE);
+
+        int footerTop = panel.y() + panel.h() - 24;
+        int bodyH = Math.max(40, footerTop - bodyTop - 2);
+
+        // 3. 解析与预览内容区
+        if (buildCodeInput.isBlank()) {
+            List<FormattedCharSequence> lines = this.font.split(
+                    Component.translatable("gui.z_tweaks.refit.buildcode.prompt_empty"), panel.w() - 24);
+            int ey = bodyTop + Math.max(14, (bodyH - lines.size() * 10) / 2);
+            for (int i = 0; i < lines.size(); i++) {
+                graphics.drawCenteredString(this.font, lines.get(i),
+                        panel.x() + panel.w() / 2, ey + i * 10, TEXT_MUTED);
+            }
+        } else if (buildCodePreview == null
+                || (buildCodePreview.error() != GunBuildCode.ErrorCode.OK
+                && buildCodePreview.error() != GunBuildCode.ErrorCode.WRONG_GUN)) {
+            String errMsg = buildCodeErrorText(buildCodePreview);
+            int bx = panel.x() + 6;
+            int bw = panel.w() - 12;
+            List<FormattedCharSequence> lines = this.font.split(Component.literal(errMsg), bw - 12);
+            int bh = Math.max(24, lines.size() * 10 + 10);
+            roundedFill(graphics, bx, bodyTop + 4, bw, bh, ZtTheme.withAlpha(BAD, 0x26));
+            roundedBorder(graphics, bx, bodyTop + 4, bw, bh, ZtTheme.withAlpha(BAD, 0xBB));
+            graphics.fill(bx + 1, bodyTop + 5, bx + 3, bodyTop + 3 + bh, BAD);
+            for (int i = 0; i < lines.size(); i++) {
+                graphics.drawString(this.font, lines.get(i), bx + 7, bodyTop + 9 + i * 10, TEXT, false);
+            }
+        } else if (buildCodePreview.build() != null) {
+            GunBuildCode.BuildSpec spec = buildCodePreview.build();
+            boolean gunOk = buildCodePreview.isSuccess();
+            int bx = panel.x() + 6;
+            int bw = panel.w() - 12;
+            int cy = bodyTop + 2;
+
+            // 目标枪械匹配状态卡片
+            String matchLabel = I18n.get(gunOk
+                    ? "gui.z_tweaks.refit.buildcode.gun_match"
+                    : "gui.z_tweaks.refit.buildcode.gun_mismatch");
+            int matchColor = gunOk ? OWNED_HIGHLIGHT : BAD;
+            int pillW = tacticalPill(graphics, this.font, bx, cy, matchLabel,
+                    matchColor, ZtTheme.withAlpha(matchColor, 0x99));
+
+            String gunDisplay = gunNameOfId(spec.gunId());
+            String titleStr = (spec.name() != null && !spec.name().isEmpty())
+                    ? spec.name() + " · " + gunDisplay : gunDisplay;
+            int titleX = bx + pillW + 4;
+            int titleMaxW = Math.max(24, bx + bw - titleX);
+            graphics.drawString(this.font, truncate(titleStr, titleMaxW), titleX, cy + 1,
+                    gunOk ? TEXT : BAD, false);
+            cy += 12;
+
+            // 次级状态行（不匹配诊断 OR 配装摘要 + 精校/增高架/变体/镭射色徽标）
+            if (!gunOk) {
+                String heldName = heldGunId() == null ? "?" : gunNameOfId(heldGunId().toString());
+                String warn = I18n.get("gui.z_tweaks.refit.buildcode.err.wrong_gun", gunDisplay, heldName);
+                float wsc = 0.72f;
+                pose.pushPose();
+                pose.translate(bx, cy + 1f, 0);
+                pose.scale(wsc, wsc, 1f);
+                graphics.drawString(this.font, truncate(warn, (int) (bw / wsc)), 0, 0, BAD, false);
+                pose.popPose();
+                cy += 11;
+            } else {
+                String summary;
+                int summaryColor = TEXT_DIM;
+                if (buildCodePlan != null && !buildCodePlan.enoughSpace()) {
+                    summary = I18n.get("gui.z_tweaks.refit.preset.no_space");
+                    summaryColor = BAD;
+                } else if (spec.attachments().isEmpty()) {
+                    summary = I18n.get("gui.z_tweaks.refit.buildcode.no_attachments");
+                } else {
+                    int total = spec.attachments().size();
+                    int miss = buildCodePlan == null ? 0 : buildCodePlan.missing().size();
+                    int ready = Math.max(0, total - miss);
+                    summary = I18n.get("gui.z_tweaks.refit.buildcode.summary",
+                            String.valueOf(total), String.valueOf(ready), String.valueOf(miss));
+                    if (miss > 0) {
+                        summaryColor = ACCENT_LIGHT;
+                    }
+                }
+                float ssc = 0.72f;
+                pose.pushPose();
+                pose.translate(bx, cy + 1f, 0);
+                pose.scale(ssc, ssc, 1f);
+                graphics.drawString(this.font, truncate(summary, (int) (bw / ssc)), 0, 0, summaryColor, false);
+                pose.popPose();
+                cy += 11;
+            }
+
+            // 扩展特性徽标行（精校 / 增高架 / 变体 / 镭射色）
+            if (spec.hasCalibration() || spec.hasAdapters() || spec.hasVariants() || spec.hasLaserColor()) {
+                int px = bx;
+                if (spec.hasCalibration()) {
+                    String calBadge = I18n.get("gui.z_tweaks.refit.buildcode.badge.calibrated")
+                            + " ×" + spec.calibration().size();
+                    px += tacticalPill(graphics, this.font, px, cy, calBadge,
+                            ACCENT_LIGHT, ZtTheme.withAlpha(ACCENT, 0x99)) + 3;
+                }
+                if (spec.hasAdapters() && px + 36 < bx + bw) {
+                    px += tacticalPill(graphics, this.font, px, cy,
+                            I18n.get("gui.z_tweaks.refit.buildcode.badge.adapter"),
+                            EXTERNAL_COLOR, ZtTheme.withAlpha(EXTERNAL_COLOR, 0x88)) + 3;
+                }
+                if (spec.hasVariants() && px + 32 < bx + bw) {
+                    px += tacticalPill(graphics, this.font, px, cy,
+                            I18n.get("gui.z_tweaks.refit.buildcode.badge.variant"),
+                            OEM_COLOR, ZtTheme.withAlpha(OEM_COLOR, 0x88)) + 3;
+                }
+                if (spec.hasLaserColor() && px + 38 < bx + bw) {
+                    int rgb = spec.laserColor() != null ? spec.laserColor() : spec.gunLaserColor();
+                    int lColor = 0xFF000000 | (rgb & 0xFFFFFF);
+                    int lw = tacticalPill(graphics, this.font, px, cy,
+                            "  " + I18n.get("gui.z_tweaks.refit.buildcode.badge.laser"),
+                            TEXT, ZtTheme.withAlpha(lColor, 0xCC));
+                    graphics.fill(px + 3, cy + 2, px + 7, cy + 6, lColor);
+                    px += lw + 3;
+                }
+                cy += 12;
+            }
+
+            // 6 槽位配件可用性预览网格（2 列 × 最多 3 行，一目了然）
+            int cols = 2;
+            int gapX = 4;
+            int gapY = 3;
+            int cellW = (bw - gapX) / cols;
+            int cellH = 22;
+            int gridAvailH = Math.max(0, footerTop - cy - 3);
+            int maxRows = Math.max(1, (gridAvailH + gapY) / (cellH + gapY));
+            int maxCells = Math.min(buildCodeRows.size(), maxRows * cols);
+            for (int i = 0; i < maxCells; i++) {
+                BuildCodeSlotRow row = buildCodeRows.get(i);
+                int col = i % cols;
+                int r = i / cols;
+                int cx = bx + col * (cellW + gapX);
+                int ry = cy + r * (cellH + gapY);
+                roundedFill(graphics, cx, ry, cellW, cellH, 0x16FFFFFF);
+                roundedBorder(graphics, cx, ry, cellW, cellH, ZtTheme.withAlpha(row.badgeColor(), 0x70));
+                graphics.fill(cx, ry + 1, cx + 2, ry + cellH - 1, row.badgeColor());
+
+                if (row.icon() != null) {
+                    pose.pushPose();
+                    pose.translate(cx + 4, ry + 5, 0);
+                    pose.scale(0.75f, 0.75f, 1f);
+                    graphics.renderItem(row.icon(), 0, 0);
+                    pose.popPose();
+                } else {
+                    drawIconSlot(graphics, cx + 6, ry + 8, row.type(), row.badgeColor());
+                }
+
+                // 右上角状态微标
+                float bsc = 0.66f;
+                int bwPx = Math.round(this.font.width(row.badgeText()) * bsc) + 4;
+                int badgeX = cx + cellW - bwPx - 2;
+                roundedFill(graphics, badgeX, ry + 2, bwPx, 8, ZtTheme.withAlpha(row.badgeColor(), 0x2E));
+                roundedBorder(graphics, badgeX, ry + 2, bwPx, 8, ZtTheme.withAlpha(row.badgeColor(), 0x99));
+                pose.pushPose();
+                pose.translate(badgeX + 2f, ry + 3.4f, 0);
+                pose.scale(bsc, bsc, 1f);
+                graphics.drawString(this.font, row.badgeText(), 0, 0, row.badgeColor(), false);
+                pose.popPose();
+
+                // 顶行：配件名
+                int nameX = cx + 18;
+                int nameMaxW = Math.max(16, badgeX - nameX - 2);
+                float nsc = 0.70f;
+                pose.pushPose();
+                pose.translate(nameX, ry + 3f, 0);
+                pose.scale(nsc, nsc, 1f);
+                graphics.drawString(this.font, truncate(row.displayName(), (int) (nameMaxW / nsc)),
+                        0, 0, TEXT, false);
+                pose.popPose();
+
+                // 底行：槽位名 + 可选精校/增高架/变体标签
+                StringBuilder meta = new StringBuilder(slotName(row.type()));
+                if (row.calibrated()) {
+                    meta.append(" · ").append(I18n.get("gui.z_tweaks.refit.buildcode.badge.calibrated"));
+                    if (row.calPx() != null) {
+                        meta.append(String.format(Locale.ROOT, " %+.1f", row.calPx()));
+                    }
+                }
+                if (row.adapterId() != null) {
+                    meta.append(" · ").append(I18n.get("gui.z_tweaks.refit.buildcode.badge.adapter"));
+                }
+                if (row.variantId() != null) {
+                    meta.append(" · ").append(I18n.get("gui.z_tweaks.refit.buildcode.badge.variant"));
+                }
+                float msc = 0.64f;
+                int metaMaxW = Math.max(16, cx + cellW - nameX - 3);
+                pose.pushPose();
+                pose.translate(nameX, ry + 12.5f, 0);
+                pose.scale(msc, msc, 1f);
+                graphics.drawString(this.font, truncate(meta.toString(), (int) (metaMaxW / msc)),
+                        0, 0, row.calibrated() ? ACCENT_LIGHT : TEXT_MUTED, false);
+                pose.popPose();
+            }
+        }
+
+        // 4. 底部操作按钮：[立即应用] [存为预设] [取消]
+        graphics.fill(panel.x() + 4, footerTop - 1, panel.x() + panel.w() - 4, footerTop, HAIRLINE);
+        Rect applyR = buildCodeApplyRect(panel);
+        Rect saveR = buildCodeSaveRect(panel);
+        Rect cancelR = buildCodeCancelRect(panel);
+        boolean canApply = canApplyBuildCodeNow();
+        boolean canSave = buildCodePreview != null && buildCodePreview.isSuccess();
+
+        button(graphics, this.font, applyR, I18n.get("gui.z_tweaks.refit.buildcode.apply_now"),
+                !dragging && canApply && applyR.contains(mouseX, mouseY), true, canApply);
+        boolean saveHover = !dragging && canSave && saveR.contains(mouseX, mouseY);
+        neutralButtonFace(graphics, saveR, saveHover, canSave);
+        graphics.drawCenteredString(this.font, I18n.get("gui.z_tweaks.refit.buildcode.save_preset"),
+                saveR.x() + saveR.w() / 2, saveR.y() + 3,
+                !canSave ? TEXT_MUTED : (saveHover ? TEXT : ACCENT_LIGHT));
+        button(graphics, this.font, cancelR, I18n.get("gui.z_tweaks.refit.preset.cancel"),
+                !dragging && cancelR.contains(mouseX, mouseY), false, true);
+    }
+
+    private String buildCodeErrorText(@Nullable GunBuildCode.DecodeResult result) {
+        if (result == null) {
+            return I18n.get("gui.z_tweaks.refit.buildcode.err.invalid_format");
+        }
+        return switch (result.error()) {
+            case UNSUPPORTED_VERSION -> I18n.get(result.errorLangKey(),
+                    String.valueOf(result.detectedVersion() == null ? "?" : result.detectedVersion()));
+            case WRONG_GUN -> I18n.get(result.errorLangKey(),
+                    result.actualGun() == null ? "?" : gunNameOfId(result.actualGun()),
+                    result.expectedGun() == null ? "?" : gunNameOfId(result.expectedGun()));
+            case CHECKSUM_MISMATCH, INVALID_FORMAT -> I18n.get(result.errorLangKey());
+            case OK -> "";
+        };
     }
 
     /** 预设管理器内嵌确认卡片（导入预览或生存缺件确认，带配件图标）。 */
@@ -3824,7 +4348,56 @@ public class ZtRefitScreen extends GunRefitScreen {
                 && (!presetMenuOpen || !presetManagerInputRect().contains(mouseX, mouseY))) {
             presetNameBox.setFocused(false);
         }
+        if (buildCodeInputBox != null && buildCodeInputBox.isFocused()
+                && (!buildCodeModalOpen || !buildCodeInputRect().contains(mouseX, mouseY))) {
+            buildCodeInputBox.setFocused(false);
+        }
         if (super.mouseClicked(mouseX, mouseY, button)) {
+            return true;
+        }
+        if (buildCodeModalOpen) {
+            Rect panel = buildCodeModalRect();
+            if (buildCodeCloseRect().contains(mouseX, mouseY)) {
+                closeBuildCodeModal();
+                return true;
+            }
+            if (panel.contains(mouseX, mouseY)) {
+                if (buildCodeInputBox != null && buildCodeInputRect().contains(mouseX, mouseY)) {
+                    this.setFocused(buildCodeInputBox);
+                    buildCodeInputBox.setFocused(true);
+                    return true;
+                }
+                if (buildCodePasteRect().contains(mouseX, mouseY)) {
+                    pasteBuildCodeFromClipboard();
+                    return true;
+                }
+                if (buildCodeClearRect().contains(mouseX, mouseY)) {
+                    setBuildCodeInput("");
+                    return true;
+                }
+                if (buildCodeApplyRect(panel).contains(mouseX, mouseY)) {
+                    if (canApplyBuildCodeNow()) {
+                        applyImportedBuildCode();
+                    }
+                    return true;
+                }
+                if (buildCodeSaveRect(panel).contains(mouseX, mouseY)) {
+                    if (buildCodePreview != null && buildCodePreview.isSuccess()) {
+                        saveImportedBuildCodeAsPreset();
+                    }
+                    return true;
+                }
+                if (buildCodeCancelRect(panel).contains(mouseX, mouseY)) {
+                    closeBuildCodeModal();
+                    return true;
+                }
+                return true;
+            }
+            if (topImportCodeRect().contains(mouseX, mouseY)) {
+                closeBuildCodeModal();
+                return true;
+            }
+            closeBuildCodeModal();
             return true;
         }
         if (presetMenuOpen) {
@@ -3861,11 +4434,15 @@ public class ZtRefitScreen extends GunRefitScreen {
                     return true;
                 }
                 if (presetManagerImportRect().contains(mouseX, mouseY)) {
-                    importFromClipboard();
+                    openBuildCodeImport();
                     return true;
                 }
                 if (presetStripAllRect().contains(mouseX, mouseY)) {
                     stripAllAttachments();
+                    return true;
+                }
+                if (presetCopyCurrentRect().contains(mouseX, mouseY)) {
+                    copyCurrentBuildCode();
                     return true;
                 }
                 Rect listArea = presetListAreaRect();
@@ -3926,8 +4503,17 @@ public class ZtRefitScreen extends GunRefitScreen {
             openPresetMenu();
             return true;
         }
+        if (topCopyCodeRect().contains(mouseX, mouseY)) {
+            copyCurrentBuildCode();
+            return true;
+        }
+        if (topImportCodeRect().contains(mouseX, mouseY)) {
+            openBuildCodeImport();
+            return true;
+        }
         if (settingsRect().contains(mouseX, mouseY)) {
             closePresetMenu();
+            closeBuildCodeModal();
             getMinecraft().setScreen(new ZtConfigScreen(this));
             return true;
         }
@@ -4127,6 +4713,9 @@ public class ZtRefitScreen extends GunRefitScreen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+        if (buildCodeModalOpen && buildCodeModalRect().contains(mouseX, mouseY)) {
+            return true;
+        }
         if (presetMenuOpen && presetManagerRect().contains(mouseX, mouseY)) {
             presetMenuScroll = Mth.clamp(presetMenuScroll - (int) Math.signum(delta) * 18,
                     0, presetListMaxScroll());
@@ -4183,6 +4772,7 @@ public class ZtRefitScreen extends GunRefitScreen {
             drawerRenderSlot = next;
             startDrawerAnim(true);
             closePresetMenu();
+            closeBuildCodeModal();
         } else {
             startDrawerAnim(false);
             VirtualAssembly.clear();
@@ -4238,6 +4828,19 @@ public class ZtRefitScreen extends GunRefitScreen {
             }
             return super.keyPressed(keyCode, scanCode, modifiers);
         }
+        if (buildCodeModalOpen && buildCodeInputBox != null && buildCodeInputBox.isFocused()) {
+            if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) {
+                if (canApplyBuildCodeNow()) {
+                    applyImportedBuildCode();
+                }
+                return true;
+            }
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+                closeBuildCodeModal();
+                return true;
+            }
+            return super.keyPressed(keyCode, scanCode, modifiers);
+        }
         if (presetMenuOpen && presetNameBox != null && presetNameBox.isFocused()) {
             if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) {
                 saveCurrentAsPreset();
@@ -4250,7 +4853,8 @@ public class ZtRefitScreen extends GunRefitScreen {
             return super.keyPressed(keyCode, scanCode, modifiers);
         }
         if (keyCode == GLFW.GLFW_KEY_ESCAPE
-                && (presetMenuOpen || sortMenuOpen || pendingPlan != null || pendingImport != null)) {
+                && (buildCodeModalOpen || presetMenuOpen || sortMenuOpen || pendingPlan != null || pendingImport != null)) {
+            closeBuildCodeModal();
             closePresetMenu();
             sortMenuOpen = false;
             pendingPlan = null;
@@ -4466,7 +5070,14 @@ public class ZtRefitScreen extends GunRefitScreen {
                               List<ItemStack> icons, List<Boolean> ownedFlags) {
     }
 
+    private record BuildCodeSlotRow(AttachmentType type, String attachmentId, @Nullable ItemStack icon,
+                                    String displayName, String badgeText, int badgeColor,
+                                    boolean calibrated, @Nullable Float calPx,
+                                    @Nullable String adapterId, @Nullable String variantId) {
+    }
+
     private void openPresetMenu() {
+        closeBuildCodeModal();
         presetMenuOpen = true;
         presetMenuScroll = 0;
         deleteArmedPreset = null;
@@ -4476,6 +5087,252 @@ public class ZtRefitScreen extends GunRefitScreen {
         String base = headerGunName.isEmpty() ? "" : headerGunName + " ";
         presetName = base + "#" + (presets.size() + 1);
         mountPresetNameBox();
+    }
+
+    private void openBuildCodeImport() {
+        closePresetMenu();
+        sortMenuOpen = false;
+        buildCodeModalOpen = true;
+        String clip = getMinecraft().keyboardHandler.getClipboard();
+        if (clip != null && !clip.isBlank() && GunBuildCode.looksLikeBuildCode(clip)) {
+            buildCodeInput = clip.trim();
+        } else {
+            buildCodeInput = "";
+        }
+        mountBuildCodeInputBox();
+        if (buildCodeInputBox != null) {
+            this.setFocused(buildCodeInputBox);
+            buildCodeInputBox.setFocused(true);
+        }
+        refreshBuildCodePreview();
+    }
+
+    private void closeBuildCodeModal() {
+        buildCodeModalOpen = false;
+        buildCodePreview = null;
+        buildCodePlan = null;
+        buildCodeRows.clear();
+        unmountBuildCodeInputBox();
+        VirtualAssembly.clear();
+    }
+
+    private void mountBuildCodeInputBox() {
+        unmountBuildCodeInputBox();
+        Rect rect = buildCodeInputRect();
+        EditBox box = new EditBox(this.font, rect.x() + 4, rect.y() + 2,
+                Math.max(8, rect.w() - 8), Math.max(8, rect.h() - 3),
+                Component.translatable("gui.z_tweaks.refit.buildcode.input_hint"));
+        box.setBordered(false);
+        box.setTextColor(TEXT);
+        box.setTextColorUneditable(TEXT_MUTED);
+        box.setMaxLength(2048);
+        box.setValue(buildCodeInput);
+        box.setResponder(value -> {
+            buildCodeInput = value == null ? "" : value;
+            refreshBuildCodePreview();
+        });
+        buildCodeInputBox = box;
+        addWidget(box);
+    }
+
+    private void unmountBuildCodeInputBox() {
+        if (buildCodeInputBox != null) {
+            removeWidget(buildCodeInputBox);
+            buildCodeInputBox = null;
+        }
+    }
+
+    private void setBuildCodeInput(String value) {
+        buildCodeInput = value == null ? "" : value;
+        if (buildCodeInputBox != null) {
+            buildCodeInputBox.setValue(buildCodeInput);
+        } else {
+            refreshBuildCodePreview();
+        }
+    }
+
+    private void pasteBuildCodeFromClipboard() {
+        String clip = getMinecraft().keyboardHandler.getClipboard();
+        setBuildCodeInput(clip == null ? "" : clip.trim());
+    }
+
+    private void refreshBuildCodePreview() {
+        buildCodeRows.clear();
+        buildCodePlan = null;
+        if (buildCodeInput.isBlank()) {
+            buildCodePreview = null;
+            return;
+        }
+        ResourceLocation held = heldGunId();
+        String expectedGun = held == null ? null : held.toString();
+        buildCodePreview = PresetStore.decodeDetailed(buildCodeInput, expectedGun);
+        if (buildCodePreview == null || buildCodePreview.build() == null) {
+            return;
+        }
+        GunBuildCode.BuildSpec spec = buildCodePreview.build();
+        PresetStore.Preset preset = spec.toPreset();
+        boolean gunOk = buildCodePreview.isSuccess();
+        if (gunOk) {
+            buildCodePlan = planOf(preset);
+        }
+
+        LocalPlayer player = getMinecraft().player;
+        boolean creative = player != null && player.isCreative();
+        boolean liberate = player != null && LiberateBridge.isActive(player);
+        ItemStack gun = gunStack();
+        IGun iGun = IGun.getIGunOrNull(gun);
+
+        Map<AttachmentType, PlanEntry> installBySlot = new EnumMap<>(AttachmentType.class);
+        if (buildCodePlan != null) {
+            for (PlanEntry entry : buildCodePlan.installs()) {
+                installBySlot.put(entry.type(), entry);
+            }
+        }
+
+        for (AttachmentType st : SLOT_TYPES) {
+            String attIdStr = spec.attachments().get(st.name());
+            if (attIdStr == null) {
+                continue;
+            }
+            ResourceLocation parsedId = Tacz120Compat.presetAttachment(attIdStr, st);
+            ItemStack icon = parsedId != null ? AttachmentItemBuilder.create().setId(parsedId).build() : null;
+            String displayName = nameOfId(attIdStr);
+
+            String badgeText;
+            int badgeColor;
+            if (!gunOk) {
+                badgeText = I18n.get("gui.z_tweaks.refit.buildcode.gun_mismatch");
+                badgeColor = BAD;
+            } else {
+                ItemStack installed = iGun == null ? ItemStack.EMPTY : iGun.getAttachment(gun, st);
+                String have = installed.isEmpty() ? null : String.valueOf(attachmentIdOf(installed));
+                PlanEntry entry = installBySlot.get(st);
+                if (attIdStr.equals(have)) {
+                    badgeText = I18n.get("gui.z_tweaks.refit.buildcode.badge.equipped");
+                    badgeColor = OWNED_HIGHLIGHT;
+                } else if (entry != null) {
+                    if (entry.creativeId() != null && creative && !liberate) {
+                        badgeText = I18n.get("gui.z_tweaks.refit.buildcode.badge.creative");
+                        badgeColor = EXTERNAL_COLOR;
+                    } else {
+                        badgeText = I18n.get("gui.z_tweaks.refit.buildcode.badge.ready");
+                        badgeColor = OWNED_HIGHLIGHT;
+                    }
+                } else {
+                    badgeText = I18n.get("gui.z_tweaks.refit.buildcode.badge.missing");
+                    badgeColor = BAD;
+                }
+            }
+
+            CalibrationSlot calSlot = CalibrationSlot.fromAttachmentType(st);
+            GunBuildCode.CalibrationData calData = calSlot == null ? null : spec.calibration().get(calSlot.nbtKey());
+            boolean calibrated = calData != null && calData.isNonZero();
+            Float calPx = calibrated ? calData.offsetPx() : null;
+            String adapterId = spec.slotAdapters().get(st.name());
+            String variantId = spec.variants().get(st.name());
+            buildCodeRows.add(new BuildCodeSlotRow(st, attIdStr, icon, displayName, badgeText, badgeColor,
+                    calibrated, calPx, adapterId, variantId));
+        }
+    }
+
+    private void applyImportedBuildCode() {
+        if (!canApplyBuildCodeNow() || buildCodePlan == null) {
+            return;
+        }
+        PresetPlan plan = buildCodePlan;
+        applyPlan(plan);
+        closeBuildCodeModal();
+    }
+
+    private void saveImportedBuildCodeAsPreset() {
+        if (buildCodePreview == null || !buildCodePreview.isSuccess() || buildCodePreview.build() == null) {
+            return;
+        }
+        PresetStore.Preset preset = buildCodePreview.build().toPreset();
+        ResourceLocation gunId = heldGunId();
+        if (preset.name == null || preset.name.isBlank()) {
+            int count = gunId == null ? 1 : PresetStore.list(gunId).size() + 1;
+            preset.name = I18n.get("gui.z_tweaks.refit.buildcode.default_name", "#" + count);
+        }
+        if (PresetStore.save(preset)) {
+            lastPresetName = preset.name;
+            notify(I18n.get("gui.z_tweaks.refit.buildcode.saved_preset", preset.name));
+            closeBuildCodeModal();
+            openPresetMenu();
+        } else {
+            notify(I18n.get("gui.z_tweaks.refit.msg.preset_write_failed"));
+        }
+    }
+
+    @Nullable
+    private GunBuildCode.BuildSpec captureCurrentBuild(@Nullable String name) {
+        ResourceLocation gunId = heldGunId();
+        ItemStack gun = gunStack();
+        IGun iGun = IGun.getIGunOrNull(gun);
+        if (gunId == null || iGun == null) {
+            return null;
+        }
+        Map<String, String> attachments = new java.util.LinkedHashMap<>();
+        Map<String, String> adapters = new java.util.LinkedHashMap<>();
+        Map<String, String> variants = new java.util.LinkedHashMap<>();
+        Integer laserColor = null;
+        Integer gunLaserColor = null;
+
+        boolean has120 = Tacz120Compat.isAvailable();
+        for (AttachmentType type : SLOT_TYPES) {
+            ItemStack installed = iGun.getAttachment(gun, type);
+            ResourceLocation id = installed.isEmpty() ? null : attachmentIdOf(installed);
+            if (id != null) {
+                attachments.put(type.name(), id.toString());
+                if (has120) {
+                    ResourceLocation variantId = Tacz120Reader.getVariant(installed);
+                    if (variantId != null) {
+                        variants.put(type.name(), variantId.toString());
+                    }
+                }
+                if (type == AttachmentType.LASER && installed.getItem() instanceof IAttachment iAtt
+                        && iAtt.hasCustomLaserColor(installed)) {
+                    laserColor = iAtt.getLaserColor(installed) & 0xFFFFFF;
+                }
+            }
+            if (has120) {
+                ResourceLocation adapterId = Tacz120Reader.getSlotAdapter(gun, type);
+                if (adapterId != null) {
+                    adapters.put(type.name(), adapterId.toString());
+                }
+            }
+        }
+        if (iGun.hasCustomLaserColor(gun)) {
+            gunLaserColor = iGun.getLaserColor(gun) & 0xFFFFFF;
+        }
+
+        Map<String, GunBuildCode.CalibrationData> calMap = new java.util.LinkedHashMap<>();
+        Map<CalibrationSlot, AttachmentCalibrationData.SlotCalibration> calibrated =
+                AttachmentCalibrationData.readAllValidated(gun);
+        for (Map.Entry<CalibrationSlot, AttachmentCalibrationData.SlotCalibration> entry : calibrated.entrySet()) {
+            AttachmentCalibrationData.SlotCalibration c = entry.getValue();
+            calMap.put(entry.getKey().nbtKey(), new GunBuildCode.CalibrationData(
+                    c.offsetPx(), c.normalized(), c.travelScale(), c.attachmentId()));
+        }
+
+        return new GunBuildCode.BuildSpec(
+                gunId.toString(), name, attachments, adapters, variants, laserColor, gunLaserColor, calMap);
+    }
+
+    private void copyCurrentBuildCode() {
+        GunBuildCode.BuildSpec spec = captureCurrentBuild(null);
+        if (spec == null) {
+            notify(I18n.get("gui.z_tweaks.refit.msg.preset_write_failed"));
+            return;
+        }
+        try {
+            String code = GunBuildCode.encode(spec);
+            getMinecraft().keyboardHandler.setClipboard(code);
+            notify(I18n.get("gui.z_tweaks.refit.buildcode.copied_current",
+                    String.valueOf(spec.attachments().size())));
+        } catch (Exception e) {
+            notify(I18n.get("gui.z_tweaks.refit.msg.preset_write_failed"));
+        }
     }
 
     private void closePresetMenu() {
@@ -4662,6 +5519,18 @@ public class ZtRefitScreen extends GunRefitScreen {
                 externalById.putIfAbsent(ext.id(), ext);
             }
         }
+        // 若预设带 TACZ 1.2.0 槽位适配器（如瞄具增高架），在克隆枪上先装好适配器再测配件白名单
+        ItemStack gunProbe = gun;
+        if (Tacz120Compat.isAvailable() && preset.adapters != null && !preset.adapters.isEmpty()) {
+            gunProbe = gun.copy();
+            for (AttachmentType st : SLOT_TYPES) {
+                String adRaw = preset.adapters.get(st.name());
+                ResourceLocation adId = adRaw == null ? null : ResourceLocation.tryParse(adRaw);
+                if (adId != null) {
+                    Tacz120Compat.applySlotAdapterToClone(gunProbe, st, adId);
+                }
+            }
+        }
         for (AttachmentType type : SLOT_TYPES) {
             String want = preset.attachments.get(type.name());
             if (!iGun.allowAttachmentType(gun, type)) {
@@ -4687,7 +5556,7 @@ public class ZtRefitScreen extends GunRefitScreen {
                 continue;
             }
             ItemStack probe = AttachmentItemBuilder.create().setId(id).build();
-            if (!iGun.allowAttachment(gun, probe)) {
+            if (!iGun.allowAttachment(gunProbe, probe)) {
                 missing.add(nameOfId(want));
                 continue;
             }
@@ -4739,6 +5608,8 @@ public class ZtRefitScreen extends GunRefitScreen {
             return;
         }
         int gunSlot = player.getInventory().selected;
+        PresetStore.Preset preset = plan.preset();
+        boolean has120 = Tacz120Compat.isAvailable();
         boolean hasCreativeSteps = plan.installs().stream().anyMatch(e -> e.creativeId() != null);
         if (hasCreativeSteps && player.isCreative()) {
             // 创造模式一站式在克隆栈上完成整套预设并同步到服务端，避免与原生包并发覆盖
@@ -4747,6 +5618,13 @@ public class ZtRefitScreen extends GunRefitScreen {
             if (iGun != null) {
                 for (AttachmentType type : plan.unloads()) {
                     iGun.unloadAttachment(gunCopy, type);
+                }
+                if (has120 && preset.adapters != null) {
+                    for (AttachmentType type : SLOT_TYPES) {
+                        String adRaw = preset.adapters.get(type.name());
+                        ResourceLocation adId = adRaw == null ? null : ResourceLocation.tryParse(adRaw);
+                        Tacz120Compat.applySlotAdapterToClone(gunCopy, type, adId);
+                    }
                 }
                 for (PlanEntry entry : plan.installs()) {
                     ResourceLocation id = entry.creativeId() != null ? entry.creativeId()
@@ -4758,10 +5636,32 @@ public class ZtRefitScreen extends GunRefitScreen {
                         iGun.installAttachment(gunCopy, AttachmentItemBuilder.create().setId(id).build());
                     }
                 }
+                if (has120 && preset.variants != null) {
+                    for (AttachmentType type : SLOT_TYPES) {
+                        String vrRaw = preset.variants.get(type.name());
+                        if (vrRaw != null) {
+                            ResourceLocation vrId = ResourceLocation.tryParse(vrRaw);
+                            if (vrId != null) {
+                                Tacz120Compat.applyVariantToClone(gunCopy, iGun, type, vrId);
+                            }
+                        }
+                    }
+                }
+                if (preset.laserColor != null) {
+                    ItemStack laserStack = iGun.getAttachment(gunCopy, AttachmentType.LASER);
+                    if (!laserStack.isEmpty() && laserStack.getItem() instanceof IAttachment laserAtt) {
+                        ItemStack copyLaser = laserStack.copy();
+                        laserAtt.setLaserColor(copyLaser, preset.laserColor & 0xFFFFFF);
+                        iGun.installAttachment(gunCopy, copyLaser);
+                    }
+                }
+                if (preset.gunLaserColor != null) {
+                    iGun.setLaserColor(gunCopy, preset.gunLaserColor & 0xFFFFFF);
+                }
                 AttachmentCalibrationData.clearAll(gunCopy);
-                if (plan.preset().calibration != null && CalibrationConfig.isClientFeatureActive()) {
+                if (preset.calibration != null && CalibrationConfig.isClientFeatureActive()) {
                     for (CalibrationSlot cSlot : CalibrationSlot.values()) {
-                        PresetStore.PresetCalibration pc = plan.preset().calibration.get(cSlot.nbtKey());
+                        PresetStore.PresetCalibration pc = preset.calibration.get(cSlot.nbtKey());
                         if (pc != null && (Math.abs(pc.px) > 1.0E-4F || Math.abs(pc.norm) > 1.0E-4F)) {
                             ResourceLocation instId = iGun.getAttachmentId(gunCopy, cSlot.attachmentType());
                             if (instId != null) {
@@ -4772,10 +5672,30 @@ public class ZtRefitScreen extends GunRefitScreen {
                     }
                 }
                 syncCreativeGun(player, gunSlot, gunCopy);
+                syncPresetCalibrationToServer(gunSlot, preset);
             }
         } else {
+            // 生存模式严格遵守背包与外部容器所有权，绝不生成免费配件
+            ItemStack currentGun = gunStack();
+            IGun currentIGun = IGun.getIGunOrNull(currentGun);
+            java.util.Set<AttachmentType> installingSlots = new java.util.HashSet<>();
+            for (PlanEntry entry : plan.installs()) {
+                installingSlots.add(entry.type());
+            }
+
             for (AttachmentType type : plan.unloads()) {
                 NetworkHandler.CHANNEL.sendToServer(new ClientMessageUnloadAttachment(gunSlot, type));
+            }
+            if (has120 && preset.adapters != null && !preset.adapters.isEmpty()) {
+                for (AttachmentType type : SLOT_TYPES) {
+                    String adRaw = preset.adapters.get(type.name());
+                    if (adRaw != null) {
+                        ResourceLocation adId = ResourceLocation.tryParse(adRaw);
+                        if (adId != null && !adId.equals(Tacz120Reader.getSlotAdapter(currentGun, type))) {
+                            Tacz120Compat.applySlotAdapter(gunSlot, type, adId);
+                        }
+                    }
+                }
             }
             for (PlanEntry entry : plan.installs()) {
                 if (entry.liberateId() != null) {
@@ -4789,61 +5709,105 @@ public class ZtRefitScreen extends GunRefitScreen {
                             new ClientMessageRefitGun(entry.invSlot(), gunSlot, entry.type()));
                 }
             }
-            if (CalibrationConfig.isClientFeatureActive()) {
-                Map<String, PresetStore.PresetCalibration> presetCal = plan.preset().calibration;
-                for (CalibrationSlot cSlot : CalibrationSlot.values()) {
-                    PresetStore.PresetCalibration pc = presetCal == null ? null : presetCal.get(cSlot.nbtKey());
-                    if (pc != null && (Math.abs(pc.px) > 1.0E-4F || Math.abs(pc.norm) > 1.0E-4F)) {
-                        CalibrationNetwork.sendSetCalibration(gunSlot, cSlot, pc.px, pc.norm, pc.travel);
-                    } else {
-                        CalibrationNetwork.sendSetCalibration(gunSlot, cSlot, 0.0F, 0.0F, 0.0F);
+            if (has120 && preset.variants != null && !preset.variants.isEmpty()) {
+                for (AttachmentType type : SLOT_TYPES) {
+                    String vrRaw = preset.variants.get(type.name());
+                    if (vrRaw == null) {
+                        continue;
+                    }
+                    ResourceLocation vrId = ResourceLocation.tryParse(vrRaw);
+                    if (vrId == null) {
+                        continue;
+                    }
+                    boolean hasSlotPart = installingSlots.contains(type)
+                            || (currentIGun != null && !currentIGun.getAttachment(currentGun, type).isEmpty()
+                            && !plan.unloads().contains(type));
+                    if (hasSlotPart) {
+                        Tacz120Compat.applyVariant(gunSlot, type, vrId);
                     }
                 }
             }
+            if ((preset.laserColor != null || preset.gunLaserColor != null) && currentIGun != null) {
+                ItemStack colorProbe = currentGun.copy();
+                IGun probeGun = IGun.getIGunOrNull(colorProbe);
+                if (probeGun != null) {
+                    boolean sendLaser = false;
+                    if (preset.laserColor != null) {
+                        boolean hasLaser = installingSlots.contains(AttachmentType.LASER)
+                                || (!currentIGun.getAttachment(currentGun, AttachmentType.LASER).isEmpty()
+                                && !plan.unloads().contains(AttachmentType.LASER));
+                        if (hasLaser) {
+                            ItemStack laserStack = probeGun.getAttachment(colorProbe, AttachmentType.LASER);
+                            if (laserStack.isEmpty()) {
+                                String wantLaser = preset.attachments.get(AttachmentType.LASER.name());
+                                ResourceLocation laserId = wantLaser == null ? null : ResourceLocation.tryParse(wantLaser);
+                                if (laserId != null) {
+                                    laserStack = AttachmentItemBuilder.create().setId(laserId).build();
+                                }
+                            } else {
+                                laserStack = laserStack.copy();
+                            }
+                            if (!laserStack.isEmpty() && laserStack.getItem() instanceof IAttachment laserAtt) {
+                                laserAtt.setLaserColor(laserStack, preset.laserColor & 0xFFFFFF);
+                                probeGun.installAttachment(colorProbe, laserStack);
+                                sendLaser = true;
+                            }
+                        }
+                    }
+                    if (preset.gunLaserColor != null) {
+                        probeGun.setLaserColor(colorProbe, preset.gunLaserColor & 0xFFFFFF);
+                        sendLaser = true;
+                    }
+                    if (sendLaser) {
+                        NetworkHandler.CHANNEL.sendToServer(new ClientMessageLaserColor(colorProbe, gunSlot));
+                    }
+                }
+            }
+            syncPresetCalibrationToServer(gunSlot, preset);
         }
-        lastPresetName = plan.preset().name;
+        if (preset.name != null && !preset.name.isBlank()) {
+            lastPresetName = preset.name;
+        }
         pendingPlan = null;
-        notify(I18n.get("gui.z_tweaks.refit.msg.preset_applied",
-                String.valueOf(plan.installs().size()), String.valueOf(plan.unloads().size())));
+        if (!plan.missing().isEmpty()) {
+            notify(I18n.get("gui.z_tweaks.refit.buildcode.applied_partial",
+                    String.valueOf(plan.installs().size()), String.valueOf(plan.missing().size())));
+        } else {
+            notify(I18n.get("gui.z_tweaks.refit.msg.preset_applied",
+                    String.valueOf(plan.installs().size()), String.valueOf(plan.unloads().size())));
+        }
+    }
+
+    private void syncPresetCalibrationToServer(int gunSlot, PresetStore.Preset preset) {
+        if (!CalibrationConfig.isClientFeatureActive()) {
+            return;
+        }
+        Map<String, PresetStore.PresetCalibration> presetCal = preset.calibration;
+        for (CalibrationSlot cSlot : CalibrationSlot.values()) {
+            PresetStore.PresetCalibration pc = presetCal == null ? null : presetCal.get(cSlot.nbtKey());
+            if (pc != null && (Math.abs(pc.px) > 1.0E-4F || Math.abs(pc.norm) > 1.0E-4F)) {
+                CalibrationNetwork.sendSetCalibration(gunSlot, cSlot, pc.px, pc.norm, pc.travel);
+            } else {
+                CalibrationNetwork.sendSetCalibration(gunSlot, cSlot, 0.0F, 0.0F, 0.0F);
+            }
+        }
     }
 
     private void saveCurrentAsPreset() {
-        ResourceLocation gunId = heldGunId();
-        ItemStack gun = gunStack();
-        IGun iGun = IGun.getIGunOrNull(gun);
-        if (gunId == null || iGun == null) {
-            return;
-        }
         String name = presetName.trim();
         if (name.isEmpty()) {
             notify(I18n.get("gui.z_tweaks.refit.msg.preset_no_name"));
             return;
         }
-        PresetStore.Preset preset = new PresetStore.Preset();
-        preset.gun = gunId.toString();
-        preset.name = name;
-        for (AttachmentType type : SLOT_TYPES) {
-            ItemStack installed = iGun.getAttachment(gun, type);
-            ResourceLocation id = installed.isEmpty() ? null : attachmentIdOf(installed);
-            if (id != null) {
-                preset.attachments.put(type.name(), id.toString());
-            }
+        GunBuildCode.BuildSpec spec = captureCurrentBuild(name);
+        if (spec == null) {
+            return;
         }
-        if (preset.attachments.isEmpty()) {
+        if (spec.attachments().isEmpty() && !spec.hasAdapters() && !spec.hasLaserColor() && !spec.hasCalibration()) {
             notify(I18n.get("gui.z_tweaks.refit.msg.preset_empty"));
             return;
         }
-        Map<CalibrationSlot, AttachmentCalibrationData.SlotCalibration> calibrated =
-                AttachmentCalibrationData.readAllValidated(gun);
-        if (!calibrated.isEmpty()) {
-            Map<String, PresetStore.PresetCalibration> calMap = new java.util.LinkedHashMap<>();
-            for (Map.Entry<CalibrationSlot, AttachmentCalibrationData.SlotCalibration> entry : calibrated.entrySet()) {
-                AttachmentCalibrationData.SlotCalibration c = entry.getValue();
-                calMap.put(entry.getKey().nbtKey(), new PresetStore.PresetCalibration(
-                        c.offsetPx(), c.normalized(), c.travelScale(), c.attachmentId()));
-            }
-            preset.calibration = calMap;
-        }
+        PresetStore.Preset preset = spec.toPreset();
         if (!PresetStore.save(preset)) {
             notify(I18n.get("gui.z_tweaks.refit.msg.preset_write_failed"));
             return;
@@ -4865,23 +5829,11 @@ public class ZtRefitScreen extends GunRefitScreen {
             return;
         }
         getMinecraft().keyboardHandler.setClipboard(code);
-        notify(I18n.get("gui.z_tweaks.refit.msg.preset_copied", target.name));
+        notify(I18n.get("gui.z_tweaks.refit.buildcode.copied_preset", target.name));
     }
 
     private void importFromClipboard() {
-        PresetStore.Preset preset;
-        try {
-            preset = PresetStore.decode(getMinecraft().keyboardHandler.getClipboard());
-        } catch (IllegalArgumentException e) {
-            notify(I18n.get("gui.z_tweaks.refit.msg.preset_bad_code"));
-            return;
-        }
-        String held = String.valueOf(heldGunId());
-        if (!preset.gun.equals(held)) {
-            notify(I18n.get("gui.z_tweaks.refit.msg.preset_wrong_gun", preset.gun, held));
-            return;
-        }
-        pendingImport = preset;
+        openBuildCodeImport();
     }
 
     // ---------------------------------------------------------------- 数据结构与小工具
@@ -4975,6 +5927,37 @@ public class ZtRefitScreen extends GunRefitScreen {
         return TimelessAPI.getClientAttachmentIndex(parsed)
                 .map(index -> Component.translatable(index.getName()).getString())
                 .orElse(id);
+    }
+
+    private static String gunNameOfId(String id) {
+        ResourceLocation parsed = ResourceLocation.tryParse(id);
+        if (parsed == null) {
+            return id;
+        }
+        return TimelessAPI.getClientGunIndex(parsed)
+                .map(index -> Component.translatable(index.getName()).getString())
+                .orElse(id);
+    }
+
+    /** 懒加载 TACZ 1.2.0 槽位适配器/变体读取器：仅在 {@link Tacz120Compat#isAvailable()} 时加载，兼容 1.1.x。 */
+    private static final class Tacz120Reader {
+        @Nullable
+        static ResourceLocation getSlotAdapter(ItemStack gun, AttachmentType type) {
+            try {
+                return com.tacz.guns.util.SlotAdapterHelper.getSelectedAvailableSlotAdapter(gun, type);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        @Nullable
+        static ResourceLocation getVariant(ItemStack installed) {
+            try {
+                return com.tacz.guns.util.VariantHelper.getVariant(installed);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
     }
 
     private String nameOf(ItemStack stack) {

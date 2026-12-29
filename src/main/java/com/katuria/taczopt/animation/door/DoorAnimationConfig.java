@@ -29,6 +29,8 @@ public final class DoorAnimationConfig {
     public static final ForgeConfigSpec.BooleanValue ANIMATE_DOORS;
     public static final ForgeConfigSpec.BooleanValue ANIMATE_TRAPDOORS;
     public static final ForgeConfigSpec.BooleanValue ANIMATE_FENCE_GATES;
+    public static final ForgeConfigSpec.BooleanValue ANIMATE_CONTAINERS;
+    public static final ForgeConfigSpec.BooleanValue ANIMATE_SWITCHES;
     public static final ForgeConfigSpec.BooleanValue ALLOW_DOOMSDAY_DECORATION_DOORS;
 
     public static final ForgeConfigSpec.BooleanValue SUPPRESS_DURING_ADS;
@@ -58,6 +60,8 @@ public final class DoorAnimationConfig {
     public static volatile boolean animateDoors = true;
     public static volatile boolean animateTrapdoors = true;
     public static volatile boolean animateFenceGates = true;
+    public static volatile boolean animateContainers = true;
+    public static volatile boolean animateSwitches = true;
     public static volatile boolean allowDoomsdayDecorationDoors = true;
 
     public static volatile boolean suppressDuringAds = true;
@@ -117,6 +121,10 @@ public final class DoorAnimationConfig {
                 .define("animateTrapdoors", true);
         ANIMATE_FENCE_GATES = cb.comment("Trigger hand reach animation when interacting with fence gates.")
                 .define("animateFenceGates", true);
+        ANIMATE_CONTAINERS = cb.comment("Trigger hand reach-and-lift animation when opening chests, barrels, shulker boxes, and loot containers.")
+                .define("animateContainers", true);
+        ANIMATE_SWITCHES = cb.comment("Trigger crisp hand poke/flick animation when pressing buttons or pulling levers.")
+                .define("animateSwitches", true);
         ALLOW_DOOMSDAY_DECORATION_DOORS = cb.comment("Include Doomsday Decoration mod doors (matching TaCZ Animation Additions behavior).")
                 .define("allowDoomsdayDecorationDoors", true);
         cb.pop();
@@ -173,6 +181,8 @@ public final class DoorAnimationConfig {
         animateDoors = ANIMATE_DOORS.get();
         animateTrapdoors = ANIMATE_TRAPDOORS.get();
         animateFenceGates = ANIMATE_FENCE_GATES.get();
+        animateContainers = ANIMATE_CONTAINERS.get();
+        animateSwitches = ANIMATE_SWITCHES.get();
         allowDoomsdayDecorationDoors = ALLOW_DOOMSDAY_DECORATION_DOORS.get();
 
         suppressDuringAds = SUPPRESS_DURING_ADS.get();
@@ -202,6 +212,8 @@ public final class DoorAnimationConfig {
         ANIMATE_DOORS.set(animateDoors);
         ANIMATE_TRAPDOORS.set(animateTrapdoors);
         ANIMATE_FENCE_GATES.set(animateFenceGates);
+        ANIMATE_CONTAINERS.set(animateContainers);
+        ANIMATE_SWITCHES.set(animateSwitches);
         ALLOW_DOOMSDAY_DECORATION_DOORS.set(allowDoomsdayDecorationDoors);
 
         SUPPRESS_DURING_ADS.set(suppressDuringAds);
@@ -246,7 +258,9 @@ public final class DoorAnimationConfig {
                 animateDoors,
                 animateTrapdoors,
                 animateFenceGates,
-                allowDoomsdayDecorationDoors
+                allowDoomsdayDecorationDoors,
+                animateContainers,
+                animateSwitches
         );
     }
 

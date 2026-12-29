@@ -1,9 +1,11 @@
 package com.katuria.taczopt.calibration.client;
 
+import com.katuria.taczopt.animation.door.DoorInteractionClientRuntime;
 import com.katuria.taczopt.calibration.AttachmentCalibrationData;
 import com.katuria.taczopt.calibration.CalibrationConfig;
 import com.katuria.taczopt.calibration.CalibrationSlot;
 import com.katuria.taczopt.calibration.CalibrationStatModel;
+import com.katuria.taczopt.magcheck.client.MagCheckClientRuntime;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.tacz.guns.api.entity.IGunOperator;
 import com.tacz.guns.api.entity.ReloadState;
@@ -159,10 +161,13 @@ public final class AttachmentCalibrationClient {
             AttachmentCalibrationData.SlotCalibration grip =
                     AttachmentCalibrationData.readValidated(gunStack, CalibrationSlot.GRIP);
             if (grip.isNonZero()) {
+                float doorReachWeight = DoorInteractionClientRuntime.getLocalActiveBlendWeight();
+                float magCheckWeight = MagCheckClientRuntime.getLocalBlendWeight();
+                float handOffWeight = Math.max(doorReachWeight, magCheckWeight);
                 targetPx = computeComfortableHandShiftPx(
                         grip.offsetPx(),
                         CalibrationConfig.gripLeftHandFollowStrength
-                );
+                ) * (1.0F - handOffWeight);
             }
         }
 

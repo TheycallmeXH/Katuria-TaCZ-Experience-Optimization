@@ -9,19 +9,14 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraftforge.fml.loading.FMLPaths;
 import org.slf4j.Logger;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
-import java.util.zip.GZIPInputStream;
-import java.util.zip.GZIPOutputStream;
 
 /**
  * 预设的落盘与分享码（issue #10 的结论，位置与隔离见 ADR-0005）。
@@ -46,7 +41,6 @@ import java.util.zip.GZIPOutputStream;
 public final class PresetStore {
 
     private static final Logger LOGGER = LogUtils.getLogger();
-    private static final String CODE_PREFIX = "ZT-PRESET-1:";
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     private PresetStore() {
@@ -65,6 +59,14 @@ public final class PresetStore {
         public String name;
         /** 槽位名（{@link com.tacz.guns.api.item.attachment.AttachmentType} 的枚举名）→ 配件 id。 */
         public Map<String, String> attachments = new LinkedHashMap<>();
+        /** 可选：TACZ 1.2.0 槽位适配器 / 增高架（槽位枚举名 → 适配器 id）。 */
+        public Map<String, String> adapters;
+        /** 可选：TACZ 1.2.0 配件外观变体（槽位枚举名 → 变体 id）。 */
+        public Map<String, String> variants;
+        /** 可选：镭射配件自定义 RGB 颜色（0x000000..0xFFFFFF）。 */
+        public Integer laserColor;
+        /** 可选：枪身内置镭射自定义 RGB 颜色（0x000000..0xFFFFFF）。 */
+        public Integer gunLaserColor;
         /**
          * 可选：实验性配件导轨与 AR 托芯精校偏移（槽位 key {@code "grip" / "stock" / "scope"} → 偏移参数）。
          * 旧预设与旧分享码缺省为 {@code null}，完全向后兼容。
@@ -147,45 +149,37 @@ public final class PresetStore {
         return Files.exists(fileFor(gunDir(gunId), name));
     }
 
-    // ------------------------------------------------------------------ 分享码
+    // ------------------------------------------------------------------ 分享码（改枪码）
 
-    /** 导出：前缀 + Base64Url(GZip(json))。前缀既是"这是我们的码"的标记，也带了结构版本。 */
+    /**
+     * 导出为紧凑、带版本与 CRC16 校验的 KTEO 改枪码：
+     * {@code KTEO1-<base64url(deflate(compact-json))>-<4-hex-CRC16>}。
+     */
     public static String encode(Preset preset) {
         try {
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            try (GZIPOutputStream gzip = new GZIPOutputStream(bytes)) {
-                gzip.write(GSON.toJson(preset).getBytes(StandardCharsets.UTF_8));
-            }
-            return CODE_PREFIX + Base64.getUrlEncoder().withoutPadding()
-                    .encodeToString(bytes.toByteArray());
+            return GunBuildCode.encodePreset(preset);
         } catch (Exception e) {
-            LOGGER.warn("[ztweaks] 预设码生成失败：{}", preset.name, e);
+            LOGGER.warn("[ztweaks] 预设改枪码生成失败：{}", preset == null ? "null" : preset.name, e);
             return null;
         }
     }
 
-    /** 导入：解不开、前缀不对、结构缺东西，一律抛 {@link IllegalArgumentException}（调用方给玩家报错）。 */
+    /**
+     * 导入改枪码（完整支持 {@code KTEO1-...} 新码，并 100% 向后兼容旧版 {@code ZT-PRESET-1:}、
+     * 原始 JSON 与 Base64 预设串）。解不开、校验失败或版本不支持一律抛 {@link IllegalArgumentException}。
+     */
     public static Preset decode(String code) {
-        String trimmed = code == null ? "" : code.trim();
-        if (!trimmed.startsWith(CODE_PREFIX)) {
-            throw new IllegalArgumentException("not a z-tweaks preset code");
+        GunBuildCode.DecodeResult result = GunBuildCode.decode(code);
+        if (!result.isSuccess() || result.build() == null) {
+            String msg = result.detail() != null ? result.detail() : result.error().name();
+            throw new IllegalArgumentException(result.error().name() + ": " + msg);
         }
-        try {
-            byte[] raw = Base64.getUrlDecoder().decode(trimmed.substring(CODE_PREFIX.length()));
-            ByteArrayOutputStream json = new ByteArrayOutputStream();
-            try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(raw))) {
-                gzip.transferTo(json);
-            }
-            Preset preset = GSON.fromJson(json.toString(StandardCharsets.UTF_8), Preset.class);
-            if (preset == null || preset.gun == null || preset.name == null || preset.attachments == null) {
-                throw new IllegalArgumentException("preset code is incomplete");
-            }
-            return preset;
-        } catch (IllegalArgumentException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new IllegalArgumentException("preset code is corrupt", e);
-        }
+        return result.build().toPreset();
+    }
+
+    /** 带结构化诊断信息的改枪码解码入口（支持枪械匹配校验与错误分类）。 */
+    public static GunBuildCode.DecodeResult decodeDetailed(String code, String expectedGunId) {
+        return GunBuildCode.decode(code, expectedGunId);
     }
 
     // ------------------------------------------------------------------ 路径

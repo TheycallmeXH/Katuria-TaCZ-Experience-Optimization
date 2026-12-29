@@ -86,4 +86,31 @@ class DoorBlockClassifierTest {
         // Invalid maxReach
         assertFalse(DoorBlockClassifier.isWithinReach(10.5, 64.5, 10.5, 10, 64, 10, 0.0));
     }
+
+    @Test
+    void classifiesContainersAndSwitchesAndRespectsTogglesAndSecurityExclusions() {
+        DoorBlockClassifier.BlockDescriptor chest = new DoorBlockClassifier.BlockDescriptor(
+                false, false, false, true, "minecraft", "chest",
+                "net.minecraft.world.level.block.ChestBlock", true, false);
+        DoorBlockClassifier.BlockDescriptor button = new DoorBlockClassifier.BlockDescriptor(
+                false, false, false, true, "minecraft", "stone_button",
+                "net.minecraft.world.level.block.ButtonBlock", false, true);
+        DoorBlockClassifier.BlockDescriptor securityChest = new DoorBlockClassifier.BlockDescriptor(
+                false, false, false, true, "securitycraft", "keypad_chest",
+                "net.geforcemods.securitycraft.blocks.KeypadChestBlock", true, false);
+
+        assertEquals(DoorBlockClassifier.DoorKind.CONTAINER,
+                DoorBlockClassifier.classifyDescriptor(chest, DoorBlockClassifier.Options.DEFAULT));
+        assertEquals(DoorBlockClassifier.DoorKind.SWITCH,
+                DoorBlockClassifier.classifyDescriptor(button, DoorBlockClassifier.Options.DEFAULT));
+        assertEquals(DoorBlockClassifier.DoorKind.NONE,
+                DoorBlockClassifier.classifyDescriptor(securityChest, DoorBlockClassifier.Options.DEFAULT));
+
+        DoorBlockClassifier.Options noContainersOrSwitches =
+                new DoorBlockClassifier.Options(true, true, true, true, false, false);
+        assertEquals(DoorBlockClassifier.DoorKind.NONE,
+                DoorBlockClassifier.classifyDescriptor(chest, noContainersOrSwitches));
+        assertEquals(DoorBlockClassifier.DoorKind.NONE,
+                DoorBlockClassifier.classifyDescriptor(button, noContainersOrSwitches));
+    }
 }

@@ -171,9 +171,10 @@ public final class DoorInteractionController {
         }
 
         boolean reachWithLeftArm = resolveReachArmIsLeft(serverPlayer);
+        int durationMs = DoorReachCurve.recommendedDurationMs(DEFAULT_BROADCAST_DURATION_MS, kind);
         DoorInteractionNetwork.broadcastReachToTrackers(
                 serverPlayer,
-                DEFAULT_BROADCAST_DURATION_MS,
+                durationMs,
                 kind,
                 reachWithLeftArm
         );

@@ -6,7 +6,9 @@ import com.tacz.guns.api.client.gameplay.IClientPlayerGunOperator;
 import com.tacz.guns.api.entity.IGunOperator;
 import com.tacz.guns.api.entity.ReloadState;
 import com.tacz.guns.api.item.IGun;
+import com.ztweaks.client.ZtRefitScreen;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.model.PlayerModel;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.player.LocalPlayer;
@@ -23,7 +25,9 @@ import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.fml.ModList;
+import org.mods.gd656peek.compat.other.ExternalModCompat;
 import org.mods.gd656peek.compat.parcool.ParCoolCompat;
+import org.mods.gd656peek.compat.tacz.TaczCompat;
 
 import javax.annotation.Nullable;
 import java.util.Iterator;
@@ -53,6 +57,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class DoorInteractionClientRuntime {
     private static final String TAA_MOD_ID = "locknar_doorkick";
     private static final double MAX_CLIENT_REACH_BLOCKS = 5.0D;
+    private static final long SMOOTH_ABORT_FADE_MS = 85L;
 
     private static final DoorCooldownTracker LOCAL_COOLDOWN = new DoorCooldownTracker();
     private static final Map<Integer, ActiveReach> REMOTE_REACHES = new ConcurrentHashMap<>();
@@ -64,14 +69,37 @@ public final class DoorInteractionClientRuntime {
     private DoorInteractionClientRuntime() {
     }
 
-    private record ActiveReach(
-            long startMs,
-            int durationMs,
-            DoorBlockClassifier.DoorKind kind,
-            boolean reachWithLeftArm,
-            int hotbarSlot,
-            boolean holdingTaczGun
-    ) {
+    private static final class ActiveReach {
+        final long startMs;
+        final int durationMs;
+        final DoorBlockClassifier.DoorKind kind;
+        final boolean reachWithLeftArm;
+        final int hotbarSlot;
+        final boolean holdingTaczGun;
+        volatile long abortStartMs = -1L;
+
+        ActiveReach(
+                long startMs,
+                int durationMs,
+                DoorBlockClassifier.DoorKind kind,
+                boolean reachWithLeftArm,
+                int hotbarSlot,
+                boolean holdingTaczGun
+        ) {
+            this.startMs = startMs;
+            this.durationMs = durationMs;
+            this.kind = kind;
+            this.reachWithLeftArm = reachWithLeftArm;
+            this.hotbarSlot = hotbarSlot;
+            this.holdingTaczGun = holdingTaczGun;
+        }
+
+        void beginSmoothAbort(long nowMs) {
+            if (abortStartMs < 0L) {
+                abortStartMs = nowMs;
+            }
+        }
+
         float progressAt(long nowMs) {
             if (durationMs <= 0) {
                 return -1.0f;
@@ -80,7 +108,18 @@ public final class DoorInteractionClientRuntime {
             if (elapsed < 0L || elapsed > durationMs) {
                 return -1.0f;
             }
+            if (abortStartMs >= 0L && (nowMs - abortStartMs) >= SMOOTH_ABORT_FADE_MS) {
+                return -1.0f;
+            }
             return (float) elapsed / (float) durationMs;
+        }
+
+        float abortFadeMultiplier(long nowMs) {
+            long abortStart = this.abortStartMs;
+            if (abortStart < 0L) {
+                return 1.0f;
+            }
+            return DoorReachCurve.evaluateAbortFadeMultiplier(nowMs - abortStart, SMOOTH_ABORT_FADE_MS);
         }
     }
 
@@ -149,6 +188,26 @@ public final class DoorInteractionClientRuntime {
 
     public static boolean isLocalActive() {
         return getLocalProgress() >= 0.0f;
+    }
+
+    /**
+     * Returns the current local reach envelope weight {@code [0, 1]} (including smooth abort
+     * fade-out) so other first-person left-hand modifiers (such as foregrip rail calibration) can
+     * smoothly hand off to the interaction animation and blend back onto the foregrip with zero jump.
+     */
+    public static float getLocalActiveBlendWeight() {
+        ActiveReach reach = localReach;
+        if (reach == null) {
+            return 0.0f;
+        }
+        long nowMs = System.currentTimeMillis();
+        float progress = reach.progressAt(nowMs);
+        if (progress < 0.0f) {
+            localReach = null;
+            return 0.0f;
+        }
+        DoorReachCurve.EnvelopeSample env = DoorReachCurve.evaluateEnvelope(progress);
+        return DoorReachCurve.clamp01(env.reachWeight() * reach.abortFadeMultiplier(nowMs));
     }
 
     public static void onServerGlobalStateSync(boolean enabled) {
@@ -221,7 +280,7 @@ public final class DoorInteractionClientRuntime {
 
         boolean sneakSecondaryUse = player.isSecondaryUseActive()
                 && (!player.getMainHandItem().isEmpty() || !player.getOffhandItem().isEmpty());
-        DoorSuppressionEvaluator.Context ctx = buildLocalContext(mc, player, sneakSecondaryUse);
+        DoorSuppressionEvaluator.Context ctx = buildLocalContext(mc, player, sneakSecondaryUse, kind.isContainer());
         if (!DoorSuppressionEvaluator.isAllowed(ctx, DoorAnimationConfig.createSuppressionRules())) {
             return;
         }
@@ -233,9 +292,10 @@ public final class DoorInteractionClientRuntime {
         }
 
         boolean reachWithLeftArm = DoorInteractionController.resolveReachArmIsLeft(player);
+        int tunedDurationMs = DoorReachCurve.recommendedDurationMs(DoorAnimationConfig.durationMs, kind);
         localReach = new ActiveReach(
                 nowMs,
-                Mth.clamp(DoorAnimationConfig.durationMs, 140, 600),
+                tunedDurationMs,
                 kind,
                 reachWithLeftArm,
                 player.getInventory().selected,
@@ -255,13 +315,15 @@ public final class DoorInteractionClientRuntime {
         if (current != null) {
             if (player == null
                     || current.progressAt(nowMs) < 0.0f
-                    || player.getInventory().selected != current.hotbarSlot()
-                    || IGun.getIGunOrNull(player.getMainHandItem()) == null
-                    || !DoorSuppressionEvaluator.isAllowed(
-                            buildLocalContext(mc, player, false),
-                            DoorAnimationConfig.createSuppressionRules()
-                    )) {
+                    || player.getInventory().selected != current.hotbarSlot
+                    || IGun.getIGunOrNull(player.getMainHandItem()) == null) {
                 localReach = null;
+            } else if (!DoorSuppressionEvaluator.isAllowed(
+                    buildLocalContext(mc, player, false, current.kind.isContainer()),
+                    DoorAnimationConfig.createSuppressionRules()
+            )) {
+                // Smoothly fade out over 85ms on ADS/reload/melee/ParCool instead of snapping in 1 frame
+                current.beginSmoothAbort(nowMs);
             }
         }
 
@@ -298,25 +360,34 @@ public final class DoorInteractionClientRuntime {
             return false;
         }
         ActiveReach reach = localReach;
-        if (reach == null || !reach.holdingTaczGun()) {
+        if (reach == null || !reach.holdingTaczGun) {
             return false;
         }
-        if (reach.progressAt(System.currentTimeMillis()) < 0.0f) {
+        long nowMs = System.currentTimeMillis();
+        if (reach.progressAt(nowMs) < 0.0f) {
             localReach = null;
             return false;
         }
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer player = mc.player;
-        if (player == null || mc.screen != null || !mc.options.getCameraType().isFirstPerson()) {
+        if (player == null
+                || !mc.options.getCameraType().isFirstPerson()
+                || ExternalModCompat.isShoulderSurfingThirdPerson()) {
             return false;
+        }
+        if (mc.screen != null && !isAllowedContainerScreen(mc, reach.kind.isContainer())) {
+            reach.beginSmoothAbort(nowMs);
         }
         if (IGun.getIGunOrNull(player.getMainHandItem()) == null) {
             return false;
         }
-        return DoorSuppressionEvaluator.isAllowed(
-                buildLocalContext(mc, player, false),
+        if (!DoorSuppressionEvaluator.isAllowed(
+                buildLocalContext(mc, player, false, reach.kind.isContainer()),
                 DoorAnimationConfig.createSuppressionRules()
-        );
+        )) {
+            reach.beginSmoothAbort(nowMs);
+        }
+        return reach.abortFadeMultiplier(nowMs) > 1e-4f;
     }
 
     public static void applyTaczLeftHandTransform(@Nullable PoseStack poseStack) {
@@ -327,15 +398,20 @@ public final class DoorInteractionClientRuntime {
         if (reach == null) {
             return;
         }
-        float progress = reach.progressAt(System.currentTimeMillis());
+        long nowMs = System.currentTimeMillis();
+        float progress = reach.progressAt(nowMs);
         if (progress < 0.0f) {
             localReach = null;
             return;
         }
+        float fade = reach.abortFadeMultiplier(nowMs);
+        if (fade <= 1e-4f) {
+            return;
+        }
         DoorReachCurve.FirstPersonHandPose pose = DoorReachCurve.sampleFirstPersonTaczHand(
                 progress,
-                DoorAnimationConfig.reachIntensity,
-                reach.kind()
+                DoorAnimationConfig.reachIntensity * fade,
+                reach.kind
         );
         if (pose.phase() == DoorReachCurve.Phase.IDLE || pose.weight() <= 1e-4f) {
             return;
@@ -377,13 +453,25 @@ public final class DoorInteractionClientRuntime {
         if (reach == null) {
             return;
         }
-        float progress = reach.progressAt(System.currentTimeMillis());
+        long nowMs = System.currentTimeMillis();
+        float progress = reach.progressAt(nowMs);
         if (progress < 0.0f) {
+            return;
+        }
+        float fade = reach.abortFadeMultiplier(nowMs);
+        if (fade <= 1e-4f) {
+            return;
+        }
+        // Smoothly attenuate gun tilt when TaCZ Additions wall-tuck is active so the weapon never clips walls
+        float tuckAtten = 1.0f - Mth.clamp(TaczCompat.getTaczAdditionsGunTuckProgress(), 0.0f, 1.0f);
+        float effectiveStrength = DoorAnimationConfig.gunTiltStrength * fade * tuckAtten;
+        if (effectiveStrength <= 1e-4f) {
             return;
         }
         DoorReachCurve.FirstPersonGunPose tilt = DoorReachCurve.sampleFirstPersonGunTilt(
                 progress,
-                DoorAnimationConfig.gunTiltStrength
+                effectiveStrength,
+                reach.kind
         );
         if (tilt.weight() <= 1e-4f) {
             return;
@@ -416,7 +504,9 @@ public final class DoorInteractionClientRuntime {
 
         Minecraft mc = Minecraft.getInstance();
         boolean isLocal = mc.player != null && mc.player == player;
-        if (isLocal && mc.options.getCameraType().isFirstPerson()) {
+        if (isLocal
+                && mc.options.getCameraType().isFirstPerson()
+                && !ExternalModCompat.isShoulderSurfingThirdPerson()) {
             // Never distort local first-person body renderers (e.g. firstbody) while 1P hand animation runs
             return null;
         }
@@ -425,13 +515,18 @@ public final class DoorInteractionClientRuntime {
         if (reach == null) {
             return null;
         }
-        float progress = reach.progressAt(System.currentTimeMillis());
+        long nowMs = System.currentTimeMillis();
+        float progress = reach.progressAt(nowMs);
         if (progress < 0.0f) {
             if (isLocal) {
                 localReach = null;
             } else {
                 REMOTE_REACHES.remove(player.getId());
             }
+            return null;
+        }
+        float fade = reach.abortFadeMultiplier(nowMs);
+        if (fade <= 1e-4f) {
             return null;
         }
 
@@ -466,16 +561,16 @@ public final class DoorInteractionClientRuntime {
         float headPitchDeg = Mth.lerp(partialTick, player.xRotO, player.getXRot());
         DoorReachCurve.ThirdPersonArmPose armPose = DoorReachCurve.sampleThirdPersonArm(
                 progress,
-                DoorAnimationConfig.reachIntensity,
+                DoorAnimationConfig.reachIntensity * fade,
                 headPitchDeg,
-                reach.kind(),
-                reach.reachWithLeftArm()
+                reach.kind,
+                reach.reachWithLeftArm
         );
         if (armPose.phase() == DoorReachCurve.Phase.IDLE || armPose.blendWeight() <= 1e-4f) {
             return null;
         }
 
-        boolean useLeftArm = reach.reachWithLeftArm();
+        boolean useLeftArm = reach.reachWithLeftArm;
         ArmPoseSnapshot saved = ArmPoseSnapshot.capture(model, useLeftArm);
         ModelPart arm = useLeftArm ? model.leftArm : model.rightArm;
         ModelPart sleeve = useLeftArm ? model.leftSleeve : model.rightSleeve;
@@ -504,10 +599,18 @@ public final class DoorInteractionClientRuntime {
     // Helpers
     // =========================================================================
 
+    private static boolean isAllowedContainerScreen(Minecraft mc, boolean isContainerInteraction) {
+        if (!isContainerInteraction || mc.screen == null) {
+            return false;
+        }
+        return mc.screen instanceof AbstractContainerScreen<?> && !(mc.screen instanceof ZtRefitScreen);
+    }
+
     private static DoorSuppressionEvaluator.Context buildLocalContext(
             Minecraft mc,
             LocalPlayer player,
-            boolean sneakSecondaryUse
+            boolean sneakSecondaryUse,
+            boolean allowContainerScreen
     ) {
         ItemStack mainHand = player.getMainHandItem();
         boolean holdingGun = IGun.getIGunOrNull(mainHand) != null;
@@ -537,10 +640,12 @@ public final class DoorInteractionClientRuntime {
             }
         }
 
+        boolean blockingScreenOpen = mc.screen != null && !isAllowedContainerScreen(mc, allowContainerScreen);
+
         return DoorSuppressionEvaluator.Context.builder()
                 .serverAllowed(DoorInteractionGlobalState.isClientServerAllowed())
                 .taczAnimationAdditionsLoaded(isTaaModLoaded())
-                .screenOpen(mc.screen != null)
+                .screenOpen(blockingScreenOpen)
                 .alive(player.isAlive())
                 .spectator(player.isSpectator())
                 .sleeping(player.isSleeping())

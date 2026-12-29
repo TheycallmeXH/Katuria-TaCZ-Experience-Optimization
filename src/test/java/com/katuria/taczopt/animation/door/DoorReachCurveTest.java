@@ -110,4 +110,29 @@ class DoorReachCurveTest {
         assertTrue(lookingDown.targetXRotRad() > leftNeutral.targetXRotRad());
         assertTrue(lookingUp.targetXRotRad() < leftNeutral.targetXRotRad());
     }
+
+    @Test
+    void containerAndSwitchProfilesHaveDistinctTimingKinematicsAndSmoothAbortFade() {
+        int doorMs = DoorReachCurve.recommendedDurationMs(280, DoorBlockClassifier.DoorKind.DOOR);
+        int containerMs = DoorReachCurve.recommendedDurationMs(280, DoorBlockClassifier.DoorKind.CONTAINER);
+        int switchMs = DoorReachCurve.recommendedDurationMs(280, DoorBlockClassifier.DoorKind.SWITCH);
+        assertTrue(switchMs < doorMs && switchMs < containerMs,
+                "Switch press should be crisper/faster than door/container reach");
+
+        // Switch press is more compact than heavy door shove
+        DoorReachCurve.FirstPersonHandPose doorHold =
+                DoorReachCurve.sampleFirstPersonTaczHand(0.48f, 1.0f, DoorBlockClassifier.DoorKind.DOOR);
+        DoorReachCurve.FirstPersonHandPose switchHold =
+                DoorReachCurve.sampleFirstPersonTaczHand(0.48f, 1.0f, DoorBlockClassifier.DoorKind.SWITCH);
+        DoorReachCurve.FirstPersonHandPose containerHold =
+                DoorReachCurve.sampleFirstPersonTaczHand(0.48f, 1.0f, DoorBlockClassifier.DoorKind.CONTAINER);
+        assertTrue(Math.abs(switchHold.tx()) < Math.abs(doorHold.tx()));
+        assertTrue(containerHold.rotXDeg() > doorHold.rotXDeg(), "Container lift angles wrist upward at contact");
+
+        // Smooth abort fade eases smoothly from 1.0 down to 0.0
+        assertEquals(1.0f, DoorReachCurve.evaluateAbortFadeMultiplier(0L, 85L), 1e-5f);
+        float midFade = DoorReachCurve.evaluateAbortFadeMultiplier(42L, 85L);
+        assertTrue(midFade > 0.35f && midFade < 0.65f);
+        assertEquals(0.0f, DoorReachCurve.evaluateAbortFadeMultiplier(85L, 85L), 1e-5f);
+    }
 }

@@ -9,6 +9,7 @@ import com.katuria.taczopt.breath.HoldBreathConfig;
 import com.katuria.taczopt.calibration.CalibrationConfig;
 import com.katuria.taczopt.calibration.CalibrationNetwork;
 import com.katuria.taczopt.compat.tuck.ThirdPersonGunTuckConfig;
+import com.katuria.taczopt.magcheck.MagCheckConfig;
 import com.katuria.taczopt.muzzle.MuzzleHeatConfig;
 import com.katuria.taczopt.muzzle.MuzzleHeatProfile;
 import com.katuria.taczopt.muzzle.MuzzleHeatSettings;
@@ -110,6 +111,7 @@ public final class UnifiedConfigScreenFactory {
             RunBrakeConfig.saveToSpecAndBake();
             DoorAnimationConfig.saveClientToSpecAndBake();
             CalibrationConfig.saveClientToSpecAndBake();
+            MagCheckConfig.saveToSpecAndBake();
             if (!remoteMultiplayer) {
                 ServerConfig.saveToSpecAndBake();
                 DoorAnimationConfig.saveCommonToSpecAndBake();
@@ -1462,6 +1464,20 @@ public final class UnifiedConfigScreenFactory {
                 .setSaveConsumer(v -> DoorAnimationConfig.animateFenceGates = v)
                 .build());
         doorTuningAndFilters.add(entry.startBooleanToggle(
+                        Component.translatable("config.katuria_tacz_opt.door.animate_containers"),
+                        DoorAnimationConfig.animateContainers)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.door.animate_containers.desc"))
+                .setSaveConsumer(v -> DoorAnimationConfig.animateContainers = v)
+                .build());
+        doorTuningAndFilters.add(entry.startBooleanToggle(
+                        Component.translatable("config.katuria_tacz_opt.door.animate_switches"),
+                        DoorAnimationConfig.animateSwitches)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable("config.katuria_tacz_opt.door.animate_switches.desc"))
+                .setSaveConsumer(v -> DoorAnimationConfig.animateSwitches = v)
+                .build());
+        doorTuningAndFilters.add(entry.startBooleanToggle(
                         Component.translatable("config.katuria_tacz_opt.door.allow_doomsday_doors"),
                         DoorAnimationConfig.allowDoomsdayDecorationDoors)
                 .setDefaultValue(true)
@@ -1521,6 +1537,123 @@ public final class UnifiedConfigScreenFactory {
                 .build());
 
         tab.addEntry(doorSub.build());
+
+        // Sub 4: [Experimental] Tactical Magazine Check (Hold R)
+        String magCheckKey = "config.katuria_tacz_opt.magcheck";
+        SubCategoryBuilder magCheckSub = entry.startSubCategory(
+                Component.translatable("config.katuria_tacz_opt.sub.magcheck")
+        ).setExpanded(true);
+        magCheckSub.add(entry.startTextDescription(
+                Component.translatable(magCheckKey + ".experimental_notice")
+        ).build());
+        magCheckSub.add(entry.startBooleanToggle(
+                        Component.translatable(magCheckKey + ".enabled"),
+                        MagCheckConfig.enabled)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable(magCheckKey + ".enabled.desc"))
+                .setSaveConsumer(v -> MagCheckConfig.enabled = v)
+                .build());
+        magCheckSub.add(entry.startIntSlider(
+                        Component.translatable(magCheckKey + ".hold_threshold_ms"),
+                        MagCheckConfig.holdThresholdMs, 140, 600)
+                .setDefaultValue(260)
+                .setTooltip(Component.translatable(magCheckKey + ".hold_threshold_ms.desc"))
+                .setSaveConsumer(v -> MagCheckConfig.holdThresholdMs = v)
+                .build());
+        magCheckSub.add(entry.startDoubleField(
+                        Component.translatable(magCheckKey + ".animation_speed"),
+                        MagCheckConfig.animationSpeed)
+                .setDefaultValue(1.0).setMin(0.6).setMax(1.6)
+                .setTooltip(Component.translatable(magCheckKey + ".animation_speed.desc"))
+                .setSaveConsumer(v -> MagCheckConfig.animationSpeed = v)
+                .build());
+        magCheckSub.add(entry.startBooleanToggle(
+                        Component.translatable(magCheckKey + ".enable_audio_cues"),
+                        MagCheckConfig.enableAudioCues)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable(magCheckKey + ".enable_audio_cues.desc"))
+                .setSaveConsumer(v -> MagCheckConfig.enableAudioCues = v)
+                .build());
+        magCheckSub.add(entry.startBooleanToggle(
+                        Component.translatable(magCheckKey + ".enable_third_person_sync"),
+                        MagCheckConfig.enableThirdPersonSync)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable(magCheckKey + ".enable_third_person_sync.desc"))
+                .setSaveConsumer(v -> MagCheckConfig.enableThirdPersonSync = v)
+                .build());
+        magCheckSub.add(entry.startBooleanToggle(
+                        Component.translatable(magCheckKey + ".interrupt_check_on_shoot"),
+                        MagCheckConfig.interruptCheckOnShoot)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable(magCheckKey + ".interrupt_check_on_shoot.desc"))
+                .setSaveConsumer(v -> MagCheckConfig.interruptCheckOnShoot = v)
+                .build());
+        magCheckSub.add(entry.startBooleanToggle(
+                        Component.translatable(magCheckKey + ".interrupt_reload_on_shoot"),
+                        MagCheckConfig.interruptReloadOnShoot)
+                .setDefaultValue(false)
+                .setTooltip(Component.translatable(magCheckKey + ".interrupt_reload_on_shoot.desc"))
+                .setSaveConsumer(v -> MagCheckConfig.interruptReloadOnShoot = v)
+                .build());
+        magCheckSub.add(entry.startBooleanToggle(
+                        Component.translatable(magCheckKey + ".show_hud"),
+                        MagCheckConfig.showHud)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable(magCheckKey + ".show_hud.desc"))
+                .setSaveConsumer(v -> MagCheckConfig.showHud = v)
+                .build());
+        magCheckSub.add(entry.startEnumSelector(
+                        Component.translatable(magCheckKey + ".readout_mode"),
+                        MagCheckConfig.ReadoutMode.class,
+                        MagCheckConfig.readoutMode != null ? MagCheckConfig.readoutMode : MagCheckConfig.ReadoutMode.BOTH)
+                .setDefaultValue(MagCheckConfig.ReadoutMode.BOTH)
+                .setTooltip(Component.translatable(magCheckKey + ".readout_mode.desc"))
+                .setEnumNameProvider(v -> Component.translatable(magCheckKey + ".readout_mode." + v.name().toLowerCase(Locale.ROOT)))
+                .setSaveConsumer(v -> MagCheckConfig.readoutMode = v)
+                .build());
+        magCheckSub.add(entry.startBooleanToggle(
+                        Component.translatable(magCheckKey + ".hud_follow_mag"),
+                        MagCheckConfig.hudFollowMag)
+                .setDefaultValue(true)
+                .setTooltip(Component.translatable(magCheckKey + ".hud_follow_mag.desc"))
+                .setSaveConsumer(v -> MagCheckConfig.hudFollowMag = v)
+                .build());
+
+        List<AbstractConfigListEntry<?>> magCheckHudTuning = new ArrayList<>();
+        magCheckHudTuning.add(entry.startDoubleField(
+                        Component.translatable(magCheckKey + ".hud_opacity"),
+                        MagCheckConfig.hudOpacity)
+                .setDefaultValue(0.92).setMin(0.20).setMax(1.0)
+                .setTooltip(Component.translatable(magCheckKey + ".hud_opacity.desc"))
+                .setSaveConsumer(v -> MagCheckConfig.hudOpacity = v)
+                .build());
+        magCheckHudTuning.add(entry.startDoubleField(
+                        Component.translatable(magCheckKey + ".hud_scale"),
+                        MagCheckConfig.hudScale)
+                .setDefaultValue(1.0).setMin(0.6).setMax(1.6)
+                .setTooltip(Component.translatable(magCheckKey + ".hud_scale.desc"))
+                .setSaveConsumer(v -> MagCheckConfig.hudScale = v)
+                .build());
+        magCheckHudTuning.add(entry.startIntSlider(
+                        Component.translatable(magCheckKey + ".hud_offset_x"),
+                        MagCheckConfig.hudOffsetX, -300, 300)
+                .setDefaultValue(0)
+                .setTooltip(Component.translatable(magCheckKey + ".hud_offset_x.desc"))
+                .setSaveConsumer(v -> MagCheckConfig.hudOffsetX = v)
+                .build());
+        magCheckHudTuning.add(entry.startIntSlider(
+                        Component.translatable(magCheckKey + ".hud_offset_y"),
+                        MagCheckConfig.hudOffsetY, -200, 200)
+                .setDefaultValue(0)
+                .setTooltip(Component.translatable(magCheckKey + ".hud_offset_y.desc"))
+                .setSaveConsumer(v -> MagCheckConfig.hudOffsetY = v)
+                .build());
+        magCheckSub.add(entry.startSubCategory(
+                        Component.translatable("config.katuria_tacz_opt.sub.magcheck_hud_tuning"),
+                        (List<AbstractConfigListEntry>) (List<?>) magCheckHudTuning)
+                .setExpanded(false)
+                .build());
+        tab.addEntry(magCheckSub.build());
     }
 
     // =========================================================================

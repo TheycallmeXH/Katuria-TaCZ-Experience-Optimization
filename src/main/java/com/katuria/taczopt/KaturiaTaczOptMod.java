@@ -7,6 +7,7 @@ import com.katuria.taczopt.animation.door.DoorInteractionNetwork;
 import com.katuria.taczopt.calibration.CalibrationConfig;
 import com.katuria.taczopt.calibration.CalibrationNetwork;
 import com.katuria.taczopt.client.KteoClientInit;
+import com.katuria.taczopt.magcheck.MagCheckNetwork;
 import com.mojang.logging.LogUtils;
 import net.minecraftforge.fml.loading.FMLEnvironment;
 import net.minecraftforge.fml.IExtensionPoint;
@@ -76,6 +77,7 @@ public final class KaturiaTaczOptMod {
         DoorInteractionNetwork.register();
         RunBrakeNetwork.register();
         CalibrationNetwork.register();
+        MagCheckNetwork.register();
         DoorInteractionController.registerCommonEvents();
         CalibrationNetwork.registerCommonEvents();
         LOGGER.info("Katuria's TacZ Experience Optimization initialized (modid={})", MOD_ID);

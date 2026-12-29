@@ -1,0 +1,21 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.katuria.taczopt.mixin.magcheck",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "katuria_tacz_opt.refmap.json",
+  "mixins": [
+    "LivingEntityReloadInterruptMixin"
+  ],
+  "client": [
+    "AnimationControllerAccessor",
+    "BedrockPartAccessor",
+    "ReloadKeyMagCheckMixin",
+    "BedrockGunModelMagCheckMixin",
+    "LocalPlayerShootInterruptMixin"
+  ],
+  "server": [],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}
