@@ -1305,7 +1305,7 @@ public final class UnifiedConfigScreenFactory {
         brakeSub.add(entry.startBooleanToggle(
                         Component.translatable("config.katuria_tacz_opt.brake.only_gun"),
                         RunBrakeConfig.onlyWhenHoldingGun)
-                .setDefaultValue(true)
+                .setDefaultValue(false)
                 .setTooltip(Component.translatable("config.katuria_tacz_opt.brake.only_gun.desc"))
                 .setSaveConsumer(v -> RunBrakeConfig.onlyWhenHoldingGun = v)
                 .build());

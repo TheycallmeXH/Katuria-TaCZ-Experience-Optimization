@@ -96,4 +96,45 @@ class GunUpdateGuardTest {
         assertEquals(0.0F, GunUpdateGuard.sanitizeSwayTarget(Float.POSITIVE_INFINITY));
         assertEquals(-1.5F, GunUpdateGuard.sanitizeSwayTarget(-1.5F));
     }
+
+    @Test
+    void orphanedClientLockFlagsRecoverAfterTwoTicksWithoutRacingActiveStates() {
+        // Active reload or active lock must never be cleared
+        assertFalse(guard.needsOrphanedReloadStartingClear(true, true, false));
+        assertFalse(guard.needsOrphanedReloadStartingClear(true, false, true));
+        // Orphaned reloadStarting (lock=false, synReloading=false): wait 1 tick, clear on tick 2
+        assertFalse(guard.needsOrphanedReloadStartingClear(true, false, false));
+        assertTrue(guard.needsOrphanedReloadStartingClear(true, false, false));
+
+        // Orphaned client isBolting
+        assertFalse(guard.needsOrphanedBoltClear(true, true, false));
+        assertFalse(guard.needsOrphanedBoltClear(true, false, false));
+        assertTrue(guard.needsOrphanedBoltClear(true, false, false));
+
+        // Permanently stuck isShootRecorded == false with no pending shoot future
+        assertFalse(guard.needsStuckShootRecordedClear(false, true, 100L, 1000L));
+        assertFalse(guard.needsStuckShootRecordedClear(false, false, 900L, 1000L)); // within 250ms
+        assertFalse(guard.needsStuckShootRecordedClear(false, false, 500L, 1000L));
+        assertFalse(guard.needsStuckShootRecordedClear(false, false, 500L, 1050L));
+        assertTrue(guard.needsStuckShootRecordedClear(false, false, 500L, 1100L));
+
+        // Stale clientStateLock after 350ms when all synced cooldowns are idle
+        assertFalse(guard.needsStaleStateLockClear(true, false, 100L, 1000L));
+        assertFalse(guard.needsStaleStateLockClear(true, true, 800L, 1000L));
+        assertFalse(guard.needsStaleStateLockClear(true, true, 500L, 1000L));
+        assertTrue(guard.needsStaleStateLockClear(true, true, 500L, 1050L));
+    }
+
+    @Test
+    void stuckSprintClearsImmediatelyOnAimOrCrouchAndAfterTwoTicksOnBlockedShot() {
+        assertFalse(guard.shouldClearStuckSprint(false, true, false, true, true, false, false));
+        // Aiming or crouching while sprint flag is stuck clears immediately
+        assertTrue(guard.shouldClearStuckSprint(true, false, false, true, false, false, false));
+        assertTrue(guard.shouldClearStuckSprint(true, false, true, false, false, false, false));
+        // Moving + holding shoot without holding sprint/FastRun clears on tick 2
+        assertFalse(guard.shouldClearStuckSprint(true, false, false, false, true, false, false));
+        assertTrue(guard.shouldClearStuckSprint(true, false, false, false, true, false, false));
+        // Active FastRun while moving and not aiming does not clear sprint prematurely
+        assertFalse(guard.shouldClearStuckSprint(true, false, false, false, true, true, true));
+    }
 }

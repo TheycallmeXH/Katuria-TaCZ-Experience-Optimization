@@ -478,15 +478,16 @@ public final class ParCoolCompat {
     }
 
     /**
-     * Corrects ParCool 3.x {@code FastRunningAnimator.rotatePost}'s roll lean direction during
-     * diagonal sprinting ({@code W+D} / {@code W+A}).
+     * Computes a continuous, discontinuity-free torso bank/roll target in degrees for ParCool 3.x
+     * {@code FastRunningAnimator.rotatePost} during straight and diagonal sprinting.
      * <p>
      * ParCool computes bank roll from {@code sin(headYaw - bodyYaw)}, which banks correctly when
      * steering straight sprints with the mouse ({@code headYaw} leads {@code bodyYaw}) but inverts
      * during diagonal strafing ({@code bodyYaw} turns right to {@code +45°} while {@code headYaw}
      * stays at {@code 0°}, producing a negative roll that leans the torso hard LEFT while running
-     * RIGHT). When active diagonal strafing is detected, this method aligns the bank sign with the
-     * actual lateral travel direction while leaving pure mouse-steered turns untouched.
+     * RIGHT). Instead of a hard binary sign-flip across a threshold (which causes single-frame
+     * twitching when tapping/releasing {@code A}/{@code D}), this method blends smoothly between
+     * clamped mouse-steered roll and continuous lateral strafe banking via a C1 smoothstep ramp.
      */
     public static float adjustFastRunLeanRollDegrees(
             float rawRollDeg,
@@ -495,28 +496,41 @@ public final class ParCoolCompat {
             double velDz,
             float headYawDeg
     ) {
-        if (!Float.isFinite(rawRollDeg) || Math.abs(rawRollDeg) < 1.0E-4F) {
-            return 0.0F;
+        float clampedRaw = Float.isFinite(rawRollDeg)
+                ? Math.max(-18.0F, Math.min(18.0F, rawRollDeg))
+                : 0.0F;
+
+        double speed = Math.hypot(velDx, velDz);
+        float velRightRatio = 0.0F;
+        if (speed > 0.025) {
+            double yawRad = Math.toRadians(headYawDeg);
+            double right = -Math.cos(yawRad) * velDx - Math.sin(yawRad) * velDz;
+            velRightRatio = (float) Math.max(-1.0, Math.min(1.0, right / speed));
         }
+
         // In Minecraft, player.xxa > 0 is LEFT (A key) and player.xxa < 0 is RIGHT (D key).
-        float desiredRightSign = 0.0F;
-        if (Math.abs(strafeInputXxa) > 0.10F) {
-            desiredRightSign = strafeInputXxa < 0.0F ? 1.0F : -1.0F;
+        float inputRightRatio = Float.isFinite(strafeInputXxa)
+                ? Math.max(-1.0F, Math.min(1.0F, -strafeInputXxa))
+                : 0.0F;
+
+        float lateralRatio;
+        if (Math.abs(inputRightRatio) > 0.01F) {
+            lateralRatio = speed > 0.025
+                    ? (inputRightRatio * 0.70F + velRightRatio * 0.30F)
+                    : inputRightRatio;
         } else {
-            double speed = Math.hypot(velDx, velDz);
-            if (speed > 0.025) {
-                double yawRad = Math.toRadians(headYawDeg);
-                double right = -Math.cos(yawRad) * velDx - Math.sin(yawRad) * velDz;
-                if (Math.abs(right) > speed * 0.25) {
-                    desiredRightSign = right > 0.0 ? 1.0F : -1.0F;
-                }
-            }
+            lateralRatio = velRightRatio;
         }
-        if (desiredRightSign != 0.0F && (rawRollDeg * desiredRightSign) < 0.0F) {
-            float corrected = -rawRollDeg * 0.72F;
-            return Math.max(-18.0F, Math.min(18.0F, corrected));
-        }
-        return rawRollDeg;
+        lateralRatio = Math.max(-1.0F, Math.min(1.0F, lateralRatio));
+
+        // C1 smoothstep from 0.12 to 0.50 lateral ratio -> zero threshold jump or sign chatter
+        float absLat = Math.abs(lateralRatio);
+        float t = Math.max(0.0F, Math.min(1.0F, (absLat - 0.12F) / (0.50F - 0.12F)));
+        float strafeWeight = t * t * (3.0F - 2.0F * t);
+
+        float strafeBankDeg = Math.max(-15.5F, Math.min(15.5F, lateralRatio * 15.5F));
+        float blended = clampedRaw + (strafeBankDeg - clampedRaw) * strafeWeight;
+        return Math.max(-18.0F, Math.min(18.0F, blended));
     }
 
     /**

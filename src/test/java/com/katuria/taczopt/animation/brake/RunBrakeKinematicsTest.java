@@ -327,4 +327,40 @@ class RunBrakeKinematicsTest {
         assertFalse(RunBrakeKinematics.isValidMode(-1));
         assertFalse(RunBrakeKinematics.isValidMode(3));
     }
+
+    @Test
+    void unarmedSprintNeverOverridesRootLeanWhileUnarmedBrakeTriggersGloballyByDefault() {
+        RunBrakeKinematics.Tuning tuning = RunBrakeKinematics.Tuning.defaults();
+        assertFalse(tuning.onlyWhenHoldingGun, "Running brake should be global by default");
+
+        RunBrakeKinematics.ContextFlags ctx = new RunBrakeKinematics.ContextFlags();
+        ctx.holdingGun = false;
+        ctx.sprinting = true;
+        ctx.hasMovementIntent = true;
+        RunBrakeKinematics.PlayerBrakeState state =
+                new RunBrakeKinematics.PlayerBrakeState(9L, 10L, 0.0, 0.0, 0.0F);
+
+        double z = 0.0;
+        for (int t = 0; t < 6; t++) {
+            z += 0.22;
+            state.recordTickKinematics(0.0, z, 0.0F);
+            RunBrakeKinematics.updateTick(state, ctx, tuning, null);
+            RunBrakeKinematics.updateRenderFrame(state, ctx, tuning, 0.25, 0.0, 1.0 / 60.0);
+        }
+        assertEquals(RunBrakeKinematics.Phase.SPRINTING, state.phase());
+        assertEquals(0.0, state.rootWeight(), 1.0E-6, "Must not override unarmed sprint root lean");
+        assertEquals(0.0, state.legOverrideWeight(), 1.0E-6, "Must not override unarmed sprint legs");
+
+        // Stop sprinting unarmed -> global brake triggers cleanly
+        ctx.sprinting = false;
+        ctx.hasMovementIntent = false;
+        state.recordTickKinematics(0.0, z, 0.0F);
+        RunBrakeKinematics.NetworkEvent ev = RunBrakeKinematics.updateTick(state, ctx, tuning, null);
+        assertTrue(ev == RunBrakeKinematics.NetworkEvent.START_LEFT || ev == RunBrakeKinematics.NetworkEvent.START_RIGHT);
+        assertEquals(RunBrakeKinematics.Phase.BRAKING, state.phase());
+
+        RunBrakeKinematics.updateRenderFrame(state, ctx, tuning, 0.0, 0.0, 0.05);
+        assertTrue(state.legOverrideWeight() > 0.0, "Unarmed brake legs should blend in smoothly");
+        assertTrue(state.rootWeight() > 0.5, "Unarmed brake deceleration pitch should apply");
+    }
 }

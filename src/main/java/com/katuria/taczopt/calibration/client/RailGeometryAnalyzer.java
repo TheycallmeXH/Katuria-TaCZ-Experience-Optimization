@@ -60,7 +60,9 @@ public final class RailGeometryAnalyzer {
     private static final Pattern MAG_BONE_PATTERN =
             Pattern.compile("(?i)^(mag|magazine|mag_standard|mag_default).*");
     private static final Pattern MOUNT_BONE_PATTERN =
-            Pattern.compile("(?i)^(mount|rail_mount|side_mount|scope_mount|optic_mount).*");
+            Pattern.compile("(?i)^(mount|mounts|rail_mount|side_mount|scope_mount|optic_mount).*");
+    private static final Pattern TOP_RAIL_BONE_PATTERN =
+            Pattern.compile("(?i).*(top_?rail|body_?rail|scope_?rail|upper_?rail|picatinny|gun_?rails?|^rails?\\d*$|front_?rail|rail_?top|handguard_?rail|receiver_?rail).*");
 
     private static final Map<CacheKey, RailBounds> CACHE = new ConcurrentHashMap<>();
 
@@ -153,8 +155,138 @@ public final class RailGeometryAnalyzer {
             if (!adjustable || notchStepPx <= 1.0E-4F) {
                 return clamped;
             }
-            float snapped = Math.round(clamped / notchStepPx) * notchStepPx;
-            return clampOffsetPx(snapped);
+            float[] stops = buildNotchStops();
+            if (stops.length == 0) {
+                return clamped;
+            }
+            float best = stops[0];
+            float bestDist = Math.abs(clamped - best);
+            for (int i = 1; i < stops.length; i++) {
+                float stop = stops[i];
+                float dist = Math.abs(clamped - stop);
+                if (dist < bestDist - 1.0E-4F
+                        || (Math.abs(dist - bestDist) <= 1.0E-4F && Math.abs(stop) < Math.abs(best))) {
+                    best = stop;
+                    bestDist = dist;
+                }
+            }
+            return clampOffsetPx(best);
+        }
+
+        /**
+         * Builds the sorted, deduplicated list of discrete detent stops inside
+         * {@code [minOffsetPx, maxOffsetPx]}, always guaranteeing {@code 0.0F} as an exact stop.
+         * <ul>
+         *   <li>For Picatinny rails ({@code notchStepPx <= 0.55}), steps outward from {@code 0.0}
+         *       in {@code notchStepPx} increments and includes rail ends when at least {@code 0.20}
+         *       beyond the last grid notch.</li>
+         *   <li>For AR buffer-tube stocks ({@code notchStepPx > 0.55}), builds a 6-position
+         *       Mil-Spec detent array spanning collapse ({@code min..0}) and extend ({@code 0..max})
+         *       with {@code 0.0} preserved exactly.</li>
+         * </ul>
+         */
+        public float[] buildNotchStops() {
+            if (!adjustable || totalTravelPx() <= 1.0E-4F) {
+                return new float[]{0.0F};
+            }
+            List<Float> stops = new ArrayList<>();
+            boolean isArMultiStop = notchStepPx > 0.55F;
+            if (isArMultiStop) {
+                float total = totalTravelPx();
+                int negIntervals = 0;
+                int posIntervals = 0;
+                if (minOffsetPx < -0.20F && maxOffsetPx > 0.20F) {
+                    negIntervals = Math.max(1, Math.min(4, Math.round(5.0F * (-minOffsetPx / total))));
+                    posIntervals = 5 - negIntervals;
+                } else if (minOffsetPx < -0.20F) {
+                    negIntervals = 5;
+                } else if (maxOffsetPx > 0.20F) {
+                    posIntervals = 5;
+                }
+                for (int i = negIntervals; i >= 1; i--) {
+                    stops.add(minOffsetPx * ((float) i / (float) negIntervals));
+                }
+                stops.add(0.0F);
+                for (int i = 1; i <= posIntervals; i++) {
+                    stops.add(maxOffsetPx * ((float) i / (float) posIntervals));
+                }
+            } else {
+                float step = Math.max(0.25F, notchStepPx);
+                List<Float> negs = new ArrayList<>();
+                for (int i = 1; ; i++) {
+                    float v = -i * step;
+                    if (v < minOffsetPx - 1.0E-4F) {
+                        break;
+                    }
+                    negs.add(Math.max(minOffsetPx, v));
+                }
+                if (minOffsetPx < -0.20F) {
+                    float furthestNeg = negs.isEmpty() ? 0.0F : negs.get(negs.size() - 1);
+                    if (furthestNeg - minOffsetPx >= 0.20F) {
+                        negs.add(minOffsetPx);
+                    }
+                }
+                for (int i = negs.size() - 1; i >= 0; i--) {
+                    stops.add(negs.get(i));
+                }
+                stops.add(0.0F);
+                float furthestPos = 0.0F;
+                for (int i = 1; ; i++) {
+                    float v = i * step;
+                    if (v > maxOffsetPx + 1.0E-4F) {
+                        break;
+                    }
+                    float clampedV = Math.min(maxOffsetPx, v);
+                    stops.add(clampedV);
+                    furthestPos = clampedV;
+                }
+                if (maxOffsetPx > 0.20F && (maxOffsetPx - furthestPos) >= 0.20F) {
+                    stops.add(maxOffsetPx);
+                }
+            }
+            float[] result = new float[stops.size()];
+            for (int i = 0; i < stops.size(); i++) {
+                float v = stops.get(i);
+                result[i] = Math.abs(v) < 1.0E-4F ? 0.0F : clampOffsetPx(v);
+            }
+            return result;
+        }
+
+        /**
+         * Steps the offset by one discrete notch (when {@code snapping} is true) or by a crisp
+         * {@code 0.25u} fine increment (when freehand, with a clean detent on {@code 0.0}).
+         * {@code direction < 0} moves forward/collapse; {@code direction > 0} moves rearward/extend.
+         */
+        public float stepOffsetPx(float currentOffsetPx, int direction, boolean snapping) {
+            float cur = clampOffsetPx(currentOffsetPx);
+            if (!adjustable || direction == 0) {
+                return cur;
+            }
+            if (snapping) {
+                float[] stops = buildNotchStops();
+                if (direction > 0) {
+                    for (float stop : stops) {
+                        if (stop > cur + 0.02F) {
+                            return stop;
+                        }
+                    }
+                    return stops[stops.length - 1];
+                } else {
+                    for (int i = stops.length - 1; i >= 0; i--) {
+                        if (stops[i] < cur - 0.02F) {
+                            return stops[i];
+                        }
+                    }
+                    return stops[0];
+                }
+            }
+            float fineStep = 0.25F;
+            float next = clampOffsetPx(cur + (direction > 0 ? fineStep : -fineStep));
+            // Crossing zero in free mode lands cleanly on stock 0.0
+            if ((cur < -0.01F && next > 0.01F) || (cur > 0.01F && next < -0.01F) || Math.abs(next) < 0.04F) {
+                return 0.0F;
+            }
+            return Math.round(next * 100.0F) / 100.0F;
         }
     }
 
@@ -259,7 +391,9 @@ public final class RailGeometryAnalyzer {
         }
 
         Vec3f anchor = worldPivotOf(gunBones, scopePos);
-        List<Box3> supportCubes = new ArrayList<>();
+        List<Box3> mountCubes = new ArrayList<>();
+        List<Box3> preferredRailCubes = new ArrayList<>();
+        List<Box3> allSupportCubes = new ArrayList<>();
         List<Box3> obstructionCubes = new ArrayList<>();
         boolean hasTacticalHandguard = findBoneIgnoreCase(gunBones, "handguard_tactical") != null;
 
@@ -274,12 +408,18 @@ public final class RailGeometryAnalyzer {
             }
             if (isMagBone(gunBones, bone)) {
                 obstructionCubes.addAll(boxes);
-            } else {
-                supportCubes.addAll(boxes);
-                obstructionCubes.addAll(boxes);
+                continue;
+            }
+            obstructionCubes.addAll(boxes);
+            allSupportCubes.addAll(boxes);
+            if (showMount && hasAncestorOrSelfMatching(gunBones, bone, MOUNT_BONE_PATTERN)) {
+                mountCubes.addAll(boxes);
+            } else if (hasAncestorOrSelfMatching(gunBones, bone, TOP_RAIL_BONE_PATTERN)) {
+                preferredRailCubes.addAll(boxes);
             }
         }
 
+        List<Box3> supportCubes = selectScopeSupportCubes(anchor, showMount, mountCubes, preferredRailCubes, allSupportCubes);
         float[] footprintZ = computeAttachmentFootprintZ(attBones, CalibrationSlot.SCOPE);
         return analyzeRailBounds(
                 CalibrationSlot.SCOPE,
@@ -396,9 +536,23 @@ public final class RailGeometryAnalyzer {
         float py = anchor.y();
         float pz = anchor.z();
 
+        // For SCOPE rails, anchor onto the actual rail top surface Y right under scope_pos
+        // so stepped/sloped receivers don't lose valid rails and wide non-rail receivers/barrels
+        // don't falsely extend the rail. Also rejects floating empty-air scope_pos (e.g. m1866).
+        float scopeRefTopY = py;
+        boolean preferNarrowRail = false;
+        if (slot == CalibrationSlot.SCOPE) {
+            float[] anchorProfile = probeScopeAnchorRailSurface(px, py, pz, supportCubes);
+            if (anchorProfile == null) {
+                return RailBounds.nonAdjustable(Reason.INSUFFICIENT_TRAVEL);
+            }
+            scopeRefTopY = anchorProfile[0];
+            preferNarrowRail = anchorProfile[1] > 0.5F;
+        }
+
         // Walk forward (-Z) and rearward (+Z) from anchor Z
-        float railMinZ = walkRailEnd(slot, px, py, pz, -1, supportCubes, blockers);
-        float railMaxZ = walkRailEnd(slot, px, py, pz, +1, supportCubes, blockers);
+        float railMinZ = walkRailEnd(slot, px, py, pz, -1, supportCubes, blockers, scopeRefTopY, preferNarrowRail);
+        float railMaxZ = walkRailEnd(slot, px, py, pz, +1, supportCubes, blockers, scopeRefTopY, preferNarrowRail);
 
         if (railMaxZ - railMinZ < MIN_USABLE_TRAVEL_PX) {
             return RailBounds.nonAdjustable(Reason.INSUFFICIENT_TRAVEL);
@@ -558,6 +712,90 @@ public final class RailGeometryAnalyzer {
         return new RailBounds(true, minOff, maxOff, travelScale, notchStep, Reason.ADJUSTABLE);
     }
 
+    /**
+     * Pure-Java scope support-cube selector:
+     * <ol>
+     *   <li>When {@code showMount} is active and dedicated side-mount cubes support {@code anchor},
+     *       constrain support strictly to {@code mountCubes} so AK/SVD/RPK/MP5 side-mount optics
+     *       never slide off the mount onto the dust cover or gas tube.</li>
+     *   <li>When dedicated top-rail bones support {@code anchor}, use {@code preferredRailCubes}
+     *       plus any narrow flush continuation cubes from {@code allSupportCubes} (preserving
+     *       monolithic receiver+handguard rails while rejecting wide receiver roofs &amp; barrels).</li>
+     *   <li>Otherwise fall back cleanly to {@code allSupportCubes}.</li>
+     * </ol>
+     */
+    public static List<Box3> selectScopeSupportCubes(
+            Vec3f anchor,
+            boolean showMount,
+            List<Box3> mountCubes,
+            List<Box3> preferredRailCubes,
+            List<Box3> allSupportCubes
+    ) {
+        if (anchor == null) {
+            return allSupportCubes != null ? allSupportCubes : Collections.emptyList();
+        }
+        if (showMount && mountCubes != null && !mountCubes.isEmpty()
+                && probeScopeAnchorRailSurface(anchor.x(), anchor.y(), anchor.z(), mountCubes) != null) {
+            return mountCubes;
+        }
+        if (preferredRailCubes != null && !preferredRailCubes.isEmpty()) {
+            float[] railSurface = probeScopeAnchorRailSurface(anchor.x(), anchor.y(), anchor.z(), preferredRailCubes);
+            if (railSurface != null) {
+                float refTopY = railSurface[0];
+                List<Box3> merged = new ArrayList<>(preferredRailCubes);
+                if (allSupportCubes != null) {
+                    for (Box3 c : allSupportCubes) {
+                        float widthX = c.maxX() - c.minX();
+                        if (c.overlapsX(anchor.x() - 0.60F, anchor.x() + 0.60F)
+                                && widthX <= 1.85F
+                                && Math.abs(c.maxY() - refTopY) <= 0.22F
+                                && !merged.contains(c)) {
+                            merged.add(c);
+                        }
+                    }
+                }
+                return merged;
+            }
+        }
+        return allSupportCubes != null ? allSupportCubes : Collections.emptyList();
+    }
+
+    /**
+     * Probes the actual rail top surface right beneath {@code scope_pos} (within {@code ±1.25 px} Z).
+     * Returns {@code [refTopY, narrowFlag]} where {@code narrowFlag == 1.0} if the anchored rail cube
+     * is narrow Picatinny width ({@code <= 1.85 px}), or {@code null} if {@code scope_pos} floats in
+     * empty air with no rail support underneath.
+     */
+    @Nullable
+    private static float[] probeScopeAnchorRailSurface(float px, float py, float pz, List<Box3> cubes) {
+        float bestNarrowTopY = Float.NEGATIVE_INFINITY;
+        float bestAnyTopY = Float.NEGATIVE_INFINITY;
+        for (Box3 c : cubes) {
+            if (c.maxZ() < pz - 1.25F || c.minZ() > pz + 1.25F) {
+                continue;
+            }
+            if (!c.overlapsX(px - 0.60F, px + 0.60F)) {
+                continue;
+            }
+            if (c.maxY() >= py - 1.15F && c.maxY() <= py + 0.40F) {
+                float widthX = c.maxX() - c.minX();
+                if (widthX <= 1.85F && c.maxY() > bestNarrowTopY) {
+                    bestNarrowTopY = c.maxY();
+                }
+                if (c.maxY() > bestAnyTopY) {
+                    bestAnyTopY = c.maxY();
+                }
+            }
+        }
+        if (Float.isFinite(bestNarrowTopY)) {
+            return new float[]{bestNarrowTopY, 1.0F};
+        }
+        if (Float.isFinite(bestAnyTopY)) {
+            return new float[]{bestAnyTopY, 0.0F};
+        }
+        return null;
+    }
+
     private static float walkRailEnd(
             CalibrationSlot slot,
             float px,
@@ -565,7 +803,9 @@ public final class RailGeometryAnalyzer {
             float pz,
             int dir,
             List<Box3> supportCubes,
-            List<Box3> obstructionCubes
+            List<Box3> obstructionCubes,
+            float scopeRefTopY,
+            boolean preferNarrowRail
     ) {
         float maxReach = Math.max(Math.abs(slot.hardMinPx()), Math.abs(slot.hardMaxPx())) + 4.0F;
         float lastValidZ = pz;
@@ -573,10 +813,10 @@ public final class RailGeometryAnalyzer {
 
         for (float dist = STEP_PX; dist <= maxReach; dist += STEP_PX) {
             float z = pz + dir * dist;
-            if (isObstructed(slot, px, py, z, obstructionCubes)) {
+            if (isObstructed(slot, px, py, z, obstructionCubes, scopeRefTopY)) {
                 break;
             }
-            if (hasRailSupport(slot, px, py, z, supportCubes)) {
+            if (hasRailSupport(slot, px, py, z, supportCubes, scopeRefTopY, preferNarrowRail)) {
                 lastValidZ = z;
                 gap = 0.0F;
             } else {
@@ -589,14 +829,36 @@ public final class RailGeometryAnalyzer {
         return lastValidZ;
     }
 
-    private static boolean hasRailSupport(CalibrationSlot slot, float px, float py, float z, List<Box3> cubes) {
+    private static boolean hasRailSupport(
+            CalibrationSlot slot,
+            float px,
+            float py,
+            float z,
+            List<Box3> cubes,
+            float scopeRefTopY,
+            boolean preferNarrowRail
+    ) {
         if (slot == CalibrationSlot.SCOPE) {
+            float minTopY = scopeRefTopY - 0.34F;
+            float maxTopY = scopeRefTopY + 0.30F;
             for (Box3 c : cubes) {
-                if (c.containsZ(z)
-                        && c.overlapsX(px - 0.55F, px + 0.55F)
-                        && c.maxY() >= py - 0.55F && c.maxY() <= py + 0.35F) {
-                    return true;
+                if (!c.containsZ(z) || !c.overlapsX(px - 0.55F, px + 0.55F)) {
+                    continue;
                 }
+                if (c.maxY() < minTopY || c.maxY() > maxTopY) {
+                    continue;
+                }
+                float widthX = c.maxX() - c.minX();
+                float heightY = c.maxY() - c.minY();
+                // Reject wide non-rail receiver/stock slabs when anchored on a narrow Picatinny rail
+                if (preferNarrowRail && widthX > 2.65F) {
+                    continue;
+                }
+                // Reject narrow tall fins/blades that are not horizontal rail decks
+                if (widthX < 0.45F && heightY > 1.25F) {
+                    continue;
+                }
+                return true;
             }
             return false;
         }
@@ -611,12 +873,20 @@ public final class RailGeometryAnalyzer {
         return false;
     }
 
-    private static boolean isObstructed(CalibrationSlot slot, float px, float py, float z, List<Box3> cubes) {
+    private static boolean isObstructed(
+            CalibrationSlot slot,
+            float px,
+            float py,
+            float z,
+            List<Box3> cubes,
+            float scopeRefTopY
+    ) {
         if (slot == CalibrationSlot.SCOPE) {
+            float clearanceY = Math.max(py, scopeRefTopY) + 0.45F;
             for (Box3 c : cubes) {
                 if (c.containsZ(z)
                         && c.overlapsX(px - 0.65F, px + 0.65F)
-                        && c.maxY() > py + 0.45F && c.minY() < py + 3.0F) {
+                        && c.maxY() > clearanceY && c.minY() < clearanceY + 2.6F) {
                     return true;
                 }
             }

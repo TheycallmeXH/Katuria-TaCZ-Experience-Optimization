@@ -31,13 +31,13 @@ public final class MuzzleHeatSettings {
 
     static {
         EnumMap<RecoilWeaponKind, MuzzleHeatProfile> map = new EnumMap<>(RecoilWeaponKind.class);
-        map.put(RecoilWeaponKind.PISTOL, MuzzleHeatProfile.of(10, 24, 6.0));
-        map.put(RecoilWeaponKind.SMG, MuzzleHeatProfile.of(22, 50, 8.0));
-        map.put(RecoilWeaponKind.RIFLE, MuzzleHeatProfile.of(18, 45, 10.0));
-        map.put(RecoilWeaponKind.MG, MuzzleHeatProfile.of(45, 100, 14.0));
-        map.put(RecoilWeaponKind.SHOTGUN, MuzzleHeatProfile.of(6, 14, 8.0));
-        map.put(RecoilWeaponKind.DMR, MuzzleHeatProfile.of(10, 24, 10.0));
-        map.put(RecoilWeaponKind.SNIPER, MuzzleHeatProfile.of(4, 10, 12.0));
+        map.put(RecoilWeaponKind.PISTOL, MuzzleHeatProfile.of(13, 30, 6.0));
+        map.put(RecoilWeaponKind.SMG, MuzzleHeatProfile.of(28, 64, 8.0));
+        map.put(RecoilWeaponKind.RIFLE, MuzzleHeatProfile.of(24, 58, 10.0));
+        map.put(RecoilWeaponKind.MG, MuzzleHeatProfile.of(75, 165, 15.0));
+        map.put(RecoilWeaponKind.SHOTGUN, MuzzleHeatProfile.of(8, 18, 8.0));
+        map.put(RecoilWeaponKind.DMR, MuzzleHeatProfile.of(13, 30, 10.0));
+        map.put(RecoilWeaponKind.SNIPER, MuzzleHeatProfile.of(6, 14, 12.0));
         // RPG and unknown weapon classes are intentionally omitted (skipped by default).
         DEFAULT_CLASS_PROFILES = Collections.unmodifiableMap(map);
     }

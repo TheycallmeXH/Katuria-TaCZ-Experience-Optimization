@@ -89,7 +89,7 @@ public final class RunBrakeKinematics {
         }
 
         public static Tuning defaults() {
-            return new Tuning(true, true, true, 0.62, 0.18, 1.00, 0.08, 0.14);
+            return new Tuning(true, false, true, 0.62, 0.18, 1.00, 0.08, 0.14);
         }
 
         public boolean allowsSprint(boolean parcool) {
@@ -480,7 +480,9 @@ public final class RunBrakeKinematics {
 
         state.legOverrideWeight = 0.0;
 
-        if (state.phase == Phase.SPRINTING && tuning.enableRootLean && !ctx.parcoolCancellingSetupRotations) {
+        // Only apply sprint-phase root lean while holding a TaCZ firearm so unarmed sprinting/FastRun
+        // stays 100% native to vanilla/ParCool/other animation mods, while Phase.BRAKING still works globally.
+        if (state.phase == Phase.SPRINTING && ctx.holdingGun && tuning.enableRootLean && !ctx.parcoolCancellingSetupRotations) {
             RunBrakeMotionLibrary.sampleSprintRootInto(
                     sprintPhase,
                     state.smoothedYawRate,

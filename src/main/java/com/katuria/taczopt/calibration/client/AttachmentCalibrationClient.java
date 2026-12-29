@@ -75,9 +75,10 @@ public final class AttachmentCalibrationClient {
             return;
         }
         FP_GUN_ROOT_POSE.set(poseStack.last().pose());
-        if (Math.abs(FP_GUN_ROOT_POSE.determinant()) > 1.0E-7F) {
+        float det = FP_GUN_ROOT_POSE.determinant();
+        if (Float.isFinite(det) && Math.abs(det) > 1.0E-7F && FP_GUN_ROOT_POSE.isFinite()) {
             FP_GUN_ROOT_INV.set(FP_GUN_ROOT_POSE).invert();
-            fpGunPoseValid = true;
+            fpGunPoseValid = FP_GUN_ROOT_INV.isFinite();
         } else {
             fpGunPoseValid = false;
         }
@@ -174,9 +175,13 @@ public final class AttachmentCalibrationClient {
         }
         lastHandUpdateNanos = now;
 
+        if (!Float.isFinite(smoothedLeftHandOffsetPx)) {
+            smoothedLeftHandOffsetPx = 0.0F;
+        }
         float alpha = (float) (1.0 - Math.exp(-16.0 * dt));
         smoothedLeftHandOffsetPx += (targetPx - smoothedLeftHandOffsetPx) * alpha;
-        if (Math.abs(smoothedLeftHandOffsetPx) < 1.0E-3F && Math.abs(targetPx) < 1.0E-3F) {
+        if (!Float.isFinite(smoothedLeftHandOffsetPx)
+                || (Math.abs(smoothedLeftHandOffsetPx) < 1.0E-3F && Math.abs(targetPx) < 1.0E-3F)) {
             smoothedLeftHandOffsetPx = 0.0F;
         }
         return smoothedLeftHandOffsetPx;

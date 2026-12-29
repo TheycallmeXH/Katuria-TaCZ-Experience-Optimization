@@ -59,8 +59,10 @@ public abstract class FttBodyTurnCompatMixin {
         kteo$capturedPlayer = null;
         float blend = SprintBodyTurnController.updateAndGetBlend(player);
         if (blend > 1.0E-4F) {
-            player.yBodyRot = Mth.rotLerp(blend, player.yHeadRot, kteo$origBodyRot);
-            player.yBodyRotO = Mth.rotLerp(blend, player.yHeadRotO, kteo$origBodyRotO);
+            float newBodyRot = Mth.rotLerp(blend, player.yHeadRot, kteo$origBodyRot);
+            float rawBodyRotO = Mth.rotLerp(blend, player.yHeadRotO, kteo$origBodyRotO);
+            player.yBodyRot = newBodyRot;
+            player.yBodyRotO = SprintBodyTurnController.unwrapPreviousAngle(newBodyRot, rawBodyRotO);
         }
     }
 }

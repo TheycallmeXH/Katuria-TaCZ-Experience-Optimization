@@ -39,8 +39,8 @@ public final class RunBrakeConfig {
                 .comment("Enable tactical running brake (急停) leg & weight-transfer deceleration animation when stopping from a sprint.")
                 .define("enabled", true);
         ONLY_WHEN_HOLDING_GUN_CONFIG = BUILDER
-                .comment("Only trigger running brake animation while holding a TaCZ firearm.")
-                .define("onlyWhenHoldingGun", true);
+                .comment("Only trigger running brake animation while holding a TaCZ firearm (default false: global brake for armed & unarmed without overriding unarmed sprinting).")
+                .define("onlyWhenHoldingGun", false);
         VANILLA_SPRINT_CONFIG = BUILDER
                 .comment("Enable brake after vanilla sprinting. Disable onlyWhenHoldingGun for empty hands and other items.")
                 .define("enableVanillaSprint", true);
@@ -76,7 +76,7 @@ public final class RunBrakeConfig {
 
     // Baked primitive fields for zero-overhead per-frame access
     public static boolean enabled = true;
-    public static boolean onlyWhenHoldingGun = true;
+    public static boolean onlyWhenHoldingGun = false;
     public static boolean enableVanillaSprint = true;
     public static boolean enableParCoolFastRun = true;
     public static boolean enableRootLean = true;

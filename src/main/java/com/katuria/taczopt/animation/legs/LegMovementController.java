@@ -162,8 +162,8 @@ public final class LegMovementController {
                 && mc.options.getCameraType().isFirstPerson()
                 && mc.screen == null;
 
-        // Smoothly soften excessive sideways neck twist during diagonal gun sprinting / ParCool FastRun
-        if (!isFirstPersonBodyPass) {
+        // Smoothly soften sideways neck twist ONLY during armed TaCZ gun sprinting (never touch unarmed head/body)
+        if (!isFirstPersonBodyPass && LegMovementCompat.isHoldingTaczGun(player)) {
             float sprintBodyBlend = SprintBodyTurnController.getCachedBlend(player);
             if (sprintBodyBlend > 1.0E-4F) {
                 float headScale = SprintBodyTurnController.computeHeadYawScale(sprintBodyBlend);

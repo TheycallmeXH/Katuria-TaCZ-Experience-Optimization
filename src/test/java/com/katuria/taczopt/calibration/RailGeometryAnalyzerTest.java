@@ -139,4 +139,88 @@ final class RailGeometryAnalyzerTest {
         assertEquals(2.25F, bounds.normalizedToOffsetPx(0.5F), 1e-5F);
         assertEquals(0.0F, bounds.normalizedToOffsetPx(0.0F), 1e-5F);
     }
+
+    @Test
+    void sideMountIsolationAndWideReceiverRejectionKeepScopeOnTrueRail() {
+        // AK-style side mount: mount spans Z=[-2.5..+2.5], while gun dust cover/gas tube spans Z=[-14..+4]
+        Vec3f akScopeAnchor = new Vec3f(0.0F, 12.2F, 0.0F);
+        Box3 sideMountRail = new Box3(-0.6F, 11.7F, -2.5F, 0.6F, 12.15F, 2.5F);
+        Box3 gasTube = new Box3(-0.5F, 11.4F, -14.0F, 0.5F, 12.10F, -2.6F);
+        List<Box3> selected = RailGeometryAnalyzer.selectScopeSupportCubes(
+                akScopeAnchor,
+                true,
+                List.of(sideMountRail),
+                List.of(),
+                List.of(sideMountRail, gasTube)
+        );
+        assertEquals(1, selected.size(), "Side-mounted optic must isolate to mount cubes only");
+        RailBounds akBounds = RailGeometryAnalyzer.analyzeRailBounds(
+                CalibrationSlot.SCOPE,
+                akScopeAnchor,
+                selected,
+                List.of(sideMountRail, gasTube),
+                -0.8F,
+                0.8F
+        );
+        assertTrue(akBounds.adjustable());
+        assertTrue(akBounds.minOffsetPx() >= -1.8F, "Must never slide off side mount onto gas tube: " + akBounds.minOffsetPx());
+
+        // Narrow Picatinny rail must not overflow onto wide receiver roof (widthX=3.2)
+        Vec3f rifleAnchor = new Vec3f(0.0F, 11.5F, -2.0F);
+        Box3 narrowRail = new Box3(-0.6F, 10.9F, -6.0F, 0.6F, 11.45F, 1.5F);
+        Box3 wideReceiverSlab = new Box3(-1.6F, 10.8F, 1.5F, 1.6F, 11.45F, 8.0F);
+        RailBounds rifleBounds = RailGeometryAnalyzer.analyzeRailBounds(
+                CalibrationSlot.SCOPE,
+                rifleAnchor,
+                List.of(narrowRail, wideReceiverSlab),
+                List.of(narrowRail, wideReceiverSlab),
+                -0.9F,
+                0.9F
+        );
+        assertTrue(rifleBounds.adjustable());
+        assertTrue(rifleBounds.maxOffsetPx() <= 2.6F, "Must stop before wide non-rail slab: " + rifleBounds.maxOffsetPx());
+
+        // Floating empty-air scope_pos (e.g. m1866) rejected cleanly
+        RailBounds emptyAir = RailGeometryAnalyzer.analyzeRailBounds(
+                CalibrationSlot.SCOPE,
+                new Vec3f(0.0F, 0.0F, 0.0F),
+                List.of(narrowRail),
+                List.of(narrowRail),
+                -0.9F,
+                0.9F
+        );
+        assertFalse(emptyAir.adjustable());
+    }
+
+    @Test
+    void discreteNotchStopsAlwaysIncludeZeroAndStepCleanlyForRailAndArStock() {
+        // Picatinny rail with asymmetric endpoints
+        RailBounds rail = new RailBounds(true, -1.8F, 2.3F, 1.0F, 0.5F, RailGeometryAnalyzer.Reason.ADJUSTABLE);
+        float[] railStops = rail.buildNotchStops();
+        assertTrue(railStops.length >= 9);
+        assertEquals(-1.8F, railStops[0], 1e-4F);
+        assertEquals(2.3F, railStops[railStops.length - 1], 1e-4F);
+        boolean hasZero = false;
+        for (float s : railStops) {
+            if (Math.abs(s) < 1e-4F) hasZero = true;
+        }
+        assertTrue(hasZero, "Picatinny stops must include exact 0.0");
+        assertEquals(0.0F, rail.snapOffsetPx(0.18F), 1e-4F);
+        assertEquals(0.5F, rail.stepOffsetPx(0.0F, +1, true), 1e-4F);
+        assertEquals(-0.5F, rail.stepOffsetPx(0.0F, -1, true), 1e-4F);
+        assertEquals(0.25F, rail.stepOffsetPx(0.0F, +1, false), 1e-4F);
+        assertEquals(0.0F, rail.stepOffsetPx(0.15F, -1, false), 1e-4F);
+
+        // AR 6-position stock spanning collapse [-2.4] and extend [+3.6]
+        RailBounds arStock = new RailBounds(true, -2.4F, 3.6F, 1.0F, 1.2F, RailGeometryAnalyzer.Reason.ADJUSTABLE);
+        float[] arStops = arStock.buildNotchStops();
+        assertEquals(6, arStops.length, "AR buffer tube should expose 6 crisp Mil-Spec positions");
+        assertEquals(-2.4F, arStops[0], 1e-4F);
+        assertEquals(3.6F, arStops[5], 1e-4F);
+        boolean arHasZero = false;
+        for (float s : arStops) {
+            if (Math.abs(s) < 1e-4F) arHasZero = true;
+        }
+        assertTrue(arHasZero, "AR 6-position stops must include exact 0.0");
+    }
 }

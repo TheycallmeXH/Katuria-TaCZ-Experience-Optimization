@@ -4,9 +4,11 @@ import com.katuria.taczopt.KaturiaTaczOptMod;
 import com.mojang.logging.LogUtils;
 import com.tacz.guns.api.client.gameplay.IClientPlayerGunOperator;
 import com.tacz.guns.api.entity.IGunOperator;
+import com.tacz.guns.api.entity.ReloadState;
 import com.tacz.guns.api.entity.ShootResult;
 import com.tacz.guns.api.item.IGun;
 import com.tacz.guns.client.gameplay.LocalPlayerAim;
+import com.tacz.guns.client.gameplay.LocalPlayerDataHolder;
 import com.tacz.guns.client.input.AimKey;
 import com.tacz.guns.client.input.ShootKey;
 import com.tacz.guns.util.time.GunTime;
@@ -28,7 +30,7 @@ public final class GunStateRecovery {
     private static final GunUpdateGuard GUARD = new GunUpdateGuard();
     private static boolean handUpdated, unsupported, firedThisPress;
     private static int owner = Integer.MIN_VALUE;
-    private static int idleSprintTicks, incompleteAimTicks, rejectedTicks;
+    private static int incompleteAimTicks, rejectedTicks;
     private static long lastReport;
     private static ShootResult lastShot;
 
@@ -69,28 +71,91 @@ public final class GunStateRecovery {
     }
 
     private static void update(LocalPlayer player) {
+        Minecraft mc = Minecraft.getInstance();
         float rawTuck = TaczCompat.getRawTaczAdditionsGunTuckProgress();
         if (GUARD.needsTuckUpdate(handUpdated, rawTuck)) {
             TaczCompat.refreshGunTuck(player);
         }
         boolean aim = AimKey.AIM_KEY.isDown();
         boolean shoot = ShootKey.SHOOT_KEY.isDown();
+        boolean sprintKey = mc.options.keySprint.isDown();
         Pose pose = player.getPose();
         boolean stationary = GunUpdateGuard.isStationaryPose(pose == Pose.STANDING, pose == Pose.CROUCHING)
                 && player.onGround() && !player.isPassenger() && !player.isInWater()
                 && player.input.forwardImpulse == 0 && player.input.leftImpulse == 0
                 && player.getDeltaMovement().horizontalDistanceSqr() < 1.0E-4;
-        idleSprintTicks = stationary && player.isSprinting() ? Math.min(3, idleSprintTicks + 1) : 0;
-        if (idleSprintTicks == 3 && (aim || shoot)) player.setSprinting(false);
+
+        var parcool = ParCoolCompat.inspect(player);
+        if (GUARD.shouldClearStuckSprint(
+                player.isSprinting(),
+                stationary,
+                player.isCrouching() || pose == Pose.CROUCHING,
+                aim,
+                shoot,
+                sprintKey,
+                parcool.fastRunning
+        )) {
+            player.setSprinting(false);
+        }
 
         var client = IClientPlayerGunOperator.fromLocalPlayer(player);
         var data = client.getDataHolder();
-        float progress = data.clientAimingProgress;
-        if (!Float.isFinite(progress)) {
+        var op = IGunOperator.fromLivingEntity(player);
+        long nowGunMs = GunTime.nowMillis();
+
+        // Sanitize any non-finite float fields that could poison 1P ADS / charge rendering
+        if (!Float.isFinite(data.clientAimingProgress)) {
             data.clientAimingProgress = 0.0F;
-            progress = 0.0F;
         }
-        boolean stalled = GUARD.needsAimUpdate(data.clientAimingTimestamp, GunTime.nowMillis(),
+        if (!Float.isFinite(LocalPlayerDataHolder.oldAimingProgress)) {
+            LocalPlayerDataHolder.oldAimingProgress = 0.0F;
+        }
+        if (!Float.isFinite(data.chargeProgress)) {
+            data.chargeProgress = 0.0F;
+        }
+        float progress = data.clientAimingProgress;
+
+        ReloadState reloadState = op.getSynReloadState();
+        boolean synReloading = reloadState != null
+                && reloadState.getStateType() != null
+                && reloadState.getStateType().isReloading();
+        boolean synBolting = op.getSynIsBolting();
+        boolean allSyncedIdle = !synReloading
+                && !synBolting
+                && op.getSynDrawCoolDown() <= 0L
+                && op.getSynMeleeCoolDown() <= 0L
+                && op.getSynShootCoolDown() <= 0L;
+
+        // Recover orphaned client-only lock flags that can silently block ADS or shooting forever
+        boolean recoveredOrphan = false;
+        if (GUARD.needsOrphanedReloadStartingClear(data.clientReloadStarting, synReloading, data.clientStateLock)) {
+            data.clientReloadStarting = false;
+            recoveredOrphan = true;
+        }
+        if (GUARD.needsOrphanedBoltClear(data.isBolting, synBolting, data.clientStateLock)) {
+            data.isBolting = false;
+            recoveredOrphan = true;
+        }
+        if (GUARD.needsStuckShootRecordedClear(
+                data.isShootRecorded,
+                data.hasPendingShoot(),
+                data.clientShootTimestamp,
+                nowGunMs
+        )) {
+            data.isShootRecorded = true;
+            recoveredOrphan = true;
+        }
+        if (GUARD.needsStaleStateLockClear(data.clientStateLock, allSyncedIdle, data.lockTimestamp, nowGunMs)) {
+            data.tickStateLock();
+            if (data.clientStateLock && (data.lockTimestamp <= 0L || nowGunMs - data.lockTimestamp >= 600L)) {
+                data.clientStateLock = false;
+                data.lockedCondition = null;
+                data.clientReloadStarting = false;
+            }
+            recoveredOrphan = true;
+        }
+
+        boolean stalled = GUARD.needsAimUpdate(data.clientAimingTimestamp, nowGunMs,
                 client.isAim(), progress, data.clientStateLock);
         if (stalled && GunTime.shouldTick()) {
             // Never write ADS, reset a lock or replay input. Let TaCZ run its own checks.
@@ -104,19 +169,18 @@ public final class GunStateRecovery {
         boolean notableShotReject = stationary && lastShot != null
                 && lastShot != ShootResult.SUCCESS && lastShot != ShootResult.NO_AMMO
                 && (lastShot != ShootResult.COOL_DOWN || timedLock || !data.isShootRecorded);
-        if (stalled || incompleteAimTicks == 16 || rejectedTicks == 8
+        if (stalled || recoveredOrphan || incompleteAimTicks == 16 || rejectedTicks == 8
                 || notableShotReject
                 || (stationary && (aim || shoot) && timedLock)) {
             long now = System.nanoTime();
             if (lastReport != 0 && now - lastReport < 2_000_000_000L) return;
             lastReport = now;
-            var op = IGunOperator.fromLivingEntity(player);
-            var parcool = ParCoolCompat.inspect(player);
-            LOGGER.debug("[KTEO gun] shot={} aimKey={} aim={} ads={} syncedAds={} missedTick={} lock={} timedLock={} shootRec={} sprint={} sprintTime={} crawl={} pose={} ground={} tuck={} draw={} reload={} bolt={} parcool={}/{}/{}",
-                    lastShot, aim, client.isAim(), progress, op.getSynAimingProgress(), stalled, data.clientStateLock,
-                    timedLock, data.isShootRecorded, player.isSprinting(), op.getSynSprintTime(), client.isCrawl(),
-                    pose, player.onGround(), TaczCompat.getRawTaczAdditionsGunTuckProgress(),
-                    op.getSynDrawCoolDown(), op.getSynReloadState().getStateType(), op.getSynIsBolting(),
+            LOGGER.debug("[KTEO gun] shot={} aimKey={} aim={} ads={} syncedAds={} missedTick={} orphanFix={} lock={} timedLock={} reloadStart={} clientBolt={} shootRec={} sprint={} sprintTime={} crawl={} pose={} ground={} tuck={} draw={} reload={} bolt={} parcool={}/{}/{}",
+                    lastShot, aim, client.isAim(), progress, op.getSynAimingProgress(), stalled, recoveredOrphan,
+                    data.clientStateLock, timedLock, data.clientReloadStarting, data.isBolting, data.isShootRecorded,
+                    player.isSprinting(), op.getSynSprintTime(), client.isCrawl(), pose, player.onGround(),
+                    TaczCompat.getRawTaczAdditionsGunTuckProgress(), op.getSynDrawCoolDown(),
+                    reloadState != null ? reloadState.getStateType() : null, synBolting,
                     parcool.blockingAction, parcool.fastRunning, parcool.crawling);
         }
     }
@@ -124,7 +188,7 @@ public final class GunStateRecovery {
     private static void reset() {
         GUARD.reset();
         owner = Integer.MIN_VALUE;
-        idleSprintTicks = incompleteAimTicks = rejectedTicks = 0;
+        incompleteAimTicks = rejectedTicks = 0;
         firedThisPress = false;
         lastShot = null;
         handUpdated = false;

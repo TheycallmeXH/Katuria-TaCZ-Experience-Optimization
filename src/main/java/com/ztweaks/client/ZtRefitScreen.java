@@ -4143,6 +4143,9 @@ public class ZtRefitScreen extends GunRefitScreen {
         }
         if (candidateListVisible() && drawerAnimValue > 0.5f && animatedListRect().contains(mouseX, mouseY)
                 && !animatedSearchRect().contains(mouseX, mouseY) && !animatedSortRect().contains(mouseX, mouseY)) {
+            if (calibrationPanel.mouseScrolled(mouseX, mouseY, delta, drawerOffsetX(), getMinecraft().player)) {
+                return true;
+            }
             scroll -= (int) Math.signum(delta);
             return true;
         }
